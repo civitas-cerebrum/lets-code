@@ -22741,7 +22741,7 @@ ARTICLE_CSS = """
   table.claims thead { display: table-header-group; }
   table.claims th { text-align: left; font-size: 9pt; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px; color: #8a91a0;
     border-bottom: 1px solid #2c3240; padding: 6px 8px; }
-  table.claims td { border-bottom: 1px solid #262a33; padding: 7px 8px; vertical-align: top; color: #d5dae2; }
+  table.claims td { border-bottom: 1px solid #262a33; padding: 7px 8px; vertical-align: top; color: #d5dae2; overflow-wrap: anywhere; }
   table.claims tr { break-inside: avoid; page-break-inside: avoid; }
   table.claims td:first-child { font-weight: 700; }
   tr.tone-good td:first-child { color: #4fbf7a; } tr.tone-mixed td:first-child { color: #e0a43a; }
@@ -22866,7 +22866,32 @@ PROOF_CSS = """
 """ % (PAGE_H + 108, PAGE_W + 118, PAGE_W + 118, PAGE_W + 120, PAGE_W)   # A4 pages side by side: print's breaks, on screen
 
 
-def article_html(a, date, measure=False, scale=1.0, proof=0):
+LAYOUT_JS = """
+addEventListener("load", function () {
+  var page = document.querySelector(".page"), W = page.getBoundingClientRect(), out = [], seen = [];
+  var name = function (e) { var c = String(e.className || "").split(" ")[0]; return e.tagName.toLowerCase() + (c ? "." + c : ""); };
+  [].forEach.call(page.querySelectorAll("*"), function (e) {
+    var r = e.getBoundingClientRect(), cs = getComputedStyle(e);
+    if ((!r.width && !r.height) || seen.some(function (p) { return p.contains(e); })) return;   // the outermost only
+    var n = out.length, over = Math.max(r.right - W.right, W.left - r.left);
+    if (over > 1) out.push(name(e) + ": runs " + Math.round(over) + "px past the margin");
+    if ((e.scrollWidth > e.clientWidth + 1 && cs.overflowX !== "visible") || (e.scrollHeight > e.clientHeight + 1 && cs.overflowY !== "visible"))
+      out.push(name(e) + ": its content is cut off");
+    if (/^(verdict|keypoints)$/.test(String(e.className)) && (parseFloat(cs.paddingTop) < 8 || parseFloat(cs.paddingLeft) < 8))
+      out.push(name(e) + ": no inner padding: its text touches the box");
+    if (out.length > n) seen.push(e);
+  });
+  var kids = [].slice.call(page.children);
+  for (var i = 0; i + 1 < kids.length; i++) {
+    var a = kids[i].getBoundingClientRect(), b = kids[i + 1].getBoundingClientRect();
+    if (a.bottom > b.top + 1) out.push(name(kids[i]) + " and " + name(kids[i + 1]) + ": overlap by " + Math.round(a.bottom - b.top) + "px");
+  }
+  document.body.setAttribute("data-layout", JSON.stringify(out.filter(function (x, i) { return out.indexOf(x) === i; }).slice(0, 20)));
+});
+"""
+
+
+def article_html(a, date, measure=False, scale=1.0, proof=0, layout=False):
     """The page: kicker, headline, dek, meta line, key points, the sections with the facts and the pull quote after
     the second, the assessment, the footer. A report (--article): the assessment first, the table after the key
     points, the notes last."""
@@ -22910,7 +22935,8 @@ def article_html(a, date, measure=False, scale=1.0, proof=0):
     if a.get("sources"):
         out.append(f'<ol class="sources" aria-label="{html.escape(L["sources"])}">' + "".join(f"<li>{linked(x)}</li>" for x in a["sources"]) + "</ol>")
     out.append("</div>")
-    script = f"<script>{MEASURE_JS}</script>" if measure else f"<style>{PROOF_CSS % ((PAGE_W + 120) * proof)}</style>" if proof else ""
+    script = (f"<script>{MEASURE_JS}</script>" if measure else f"<script>{LAYOUT_JS}</script>" if layout else
+              f"<style>{PROOF_CSS % ((PAGE_W + 120) * proof)}</style>" if proof else "")
     return (f'<!DOCTYPE html>\n<html lang="{a["lang"]}">\n<head>\n<meta charset="UTF-8">\n'
             "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'\">\n"
             f"<title>{html.escape(a['title'])}</title>\n<style>{ARTICLE_CSS}</style>\n{script}</head>\n<body>\n"
@@ -23223,9 +23249,20 @@ def proof(args):
         add("table", "no finding cites a note")
     exe, n = find_chrome(), max(1, pages or 1)
     z = re.search(r'class="page" style="zoom: ([\d.]+)"', open(page, encoding="utf-8").read()) if os.path.isfile(page) else None
-    sheet = base + ".proof.html"   # the printed page, its pages side by side as print breaks them
+    date, scale = one_line(d.get("date")) or date_text(a["lang"]), float(z.group(1)) if z else 1.0
+    sheet = base + ".proof.html"   # the page laid out as printed, its glitches measured: past the margin, cut off, no padding, overlaps
     with open(sheet, "w", encoding="utf-8") as f:
-        f.write(article_html(a, one_line(d.get("date")) or date_text(a["lang"]), scale=float(z.group(1)) if z else 1.0, proof=n))
+        f.write(article_html(a, date, scale=scale, layout=True))
+    try:
+        dom = headless(exe, ["--virtual-time-budget=3000", f"--window-size={PAGE_W},{PAGE_H}", "--dump-dom"], sheet).stdout.decode("utf-8", "replace")
+    finally:
+        os.remove(sheet)
+    m = re.search(r'data-layout="([^"]*)"', dom)
+    for x in json.loads(html.unescape(m.group(1))) if m else []:
+        where, _, problem = str(x).partition(": ")
+        add(f"layout: {where}", problem)
+    with open(sheet, "w", encoding="utf-8") as f:   # its pages side by side, as print breaks them
+        f.write(article_html(a, date, scale=scale, proof=n))
     try:
         headless(exe, ["--hide-scrollbars", "--virtual-time-budget=3000", f"--window-size={(PAGE_W + 120) * n},{PAGE_H + 108}", f"--screenshot={shot}"], sheet)
     finally:
@@ -23856,10 +23893,16 @@ is the expected format and content. Read it first.
    points, footnote marks and notes, a link in every note, no link or id
    in the text, sentences of at most 25 words) as JSON, and a screenshot
    of the printed pages side by side. Each problem it lists is a finding.
-2. Read the screenshot (`*.proof.png`): every page. Look for what only
-   the eye sees: a heading alone at a page's foot, a box or table row
-   split, a page nearly empty, text that runs over, unreadable contrast,
-   a table cell too long to scan.
+2. Read the screenshot (`*.proof.png`): every page, for the design's
+   integrity as much as its breaks. The proof already measured the
+   layout (a block past the margin, content cut off, a box without inner
+   padding, blocks that overlap): check those, then what only the eye
+   sees: missing or uneven padding and margins, spacing that differs
+   between like blocks, misaligned columns or bullets, overlapping or
+   clipped text, a missing background or a white edge, a glyph or a
+   font that failed, footnote marks and links not styled, wrong tone
+   colours, a heading alone at a page's foot, a box or table row split,
+   a page nearly empty, unreadable contrast, a cell too long to scan.
 3. Read the report's JSON against the standard: a question as the title,
    the answer in the dek, the verdict first in plain words, findings in
    the standard's words and tone, a paragraph only where a finding needs
@@ -23875,14 +23918,17 @@ is the expected format and content. Read it first.
   the report), a claim missing from the table, a note without a link, a
   footnote mark without its note, a PDF older than its JSON.
 - major: jargon, ids, method or a link in the text; a sentence a reader
-  must read twice; a layout break the eye sees (a split box, a lone
-  heading, a page nearly empty).
+  must read twice; a styling or layout glitch the eye sees (missing
+  padding, overlap, clipping, misalignment, a failed font or colour, a
+  split box, a lone heading, a page nearly empty).
 - minor: wording, a long cell, a weak heading; at most five.
 
 ## Rules
 - Never edit the JSON, the PDF or anything else: the fact-checker fixes.
 - Every finding names its place (title, key point 2, table row 3, note
-  4, page 2) and the exact change to report.json.
+  4, page 2) and the exact change to report.json. A glitch the JSON
+  cannot fix (the template itself) is a finding with fix "template: ...",
+  so the fact-checker reports it rather than hiding it.
 - Keep ids stable across rounds; new findings continue after the highest.
 - Verdict REVISE when any blocker or major is open, else APPROVE.
 

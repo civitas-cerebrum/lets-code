@@ -522,6 +522,9 @@ import json, os, re, sys, urllib.parse, urllib.request
 here = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(here, "chrome.jsonl"), "a") as f: f.write(json.dumps(sys.argv[1:]) + "\n")
 page = open(urllib.request.url2pathname(urllib.parse.urlparse(sys.argv[-1]).path), encoding="utf-8").read()
+if "--dump-dom" in sys.argv and 'setAttribute("data-layout"' in page:   # the proof's layout measure: FAKE_LAYOUT, its glitches
+    import html
+    print(f'<html><body data-layout="{html.escape(os.environ.get("FAKE_LAYOUT", "[]"))}"></body></html>'); sys.exit(0)
 if "--dump-dom" in sys.argv:   # the measure: the sections times the type scale; four fill a second page, past FAKE_OVER a fourth
     z = re.search(r'zoom: ([\d.]+)', page); load = page.count("<h2>") * (float(z.group(1)) if z else 1.0)
     pages, fill = (4, "0.300") if load > float(os.environ.get("FAKE_OVER", "4.3")) else (2, "0.800" if load >= 3.9 else "0.200")
@@ -619,6 +622,9 @@ PY
 vs pdf --article "${F}/bad.json" > /dev/null 2>&1
 set +e; vs pdf --proof "${F}/bad.json" > "${F}/proof.json" 2> /dev/null; rc=$?; set -e
 t "proof: each problem, with its place" "${rc} $(python3 -c 'import json, sys; print(" | ".join(p["where"] + ": " + p["problem"].split(":")[0] for p in json.load(open(sys.argv[1]))["problems"]))' "${F}/proof.json")" "1 verdict: missing | key points: 2 | key point 1: mark [^7] has no note | key point 1: a link in the text | key point 1: a claim or source id in the text | section \"Mercury\" paragraph 1: a sentence of 29 words (at most 25) | note 3: never cited"
+set +e; FAKE_LAYOUT='["div.keypoints: no inner padding: its text touches the box", "div.keypoints and div.tablewrap: overlap by 54px"]' vs pdf --proof "${F}/report.json" > "${F}/proof.json" 2> /dev/null; rc=$?; set -e
+t "proof: the layout's glitches, measured in the page" "${rc} $(python3 -c 'import json, sys; print(" | ".join(p["where"] + ": " + p["problem"] for p in json.load(open(sys.argv[1]))["problems"]))' "${F}/proof.json")" "1 layout: div.keypoints: no inner padding: its text touches the box | layout: div.keypoints and div.tablewrap: overlap by 54px"
+t "proof: the measure on the page as printed, then the sheet" "$(python3 -c 'import json, sys; a = [json.loads(l) for l in open(sys.argv[1])][-2:]; print([x for x in a[0] if x.startswith("--window-size=")][0], "--dump-dom" in a[0], [x for x in a[1] if x.startswith("--screenshot=")] != [])' "${F}/chrome.jsonl")" "--window-size=674,1015 True True"
 touch -t 203001010000 "${F}/bad.json"
 set +e; vs pdf --proof "${F}/bad.json" > "${F}/proof.json" 2> /dev/null; set -e
 t "proof: a PDF older than its JSON" "$(python3 -c 'import json, sys; print([p["problem"] for p in json.load(open(sys.argv[1]))["problems"] if p["where"] == "pdf"])' "${F}/proof.json")" "['older than its JSON: print it again (video pdf --article)']"
@@ -637,6 +643,10 @@ PY
 )"; then
     pdf --out "${F}/real.pdf" > /dev/null 2> "${F}/pdf.err" || true
     t "real browser: a PDF of one or two pages, measured" "$(head -c 4 "${F}/real.pdf" 2>/dev/null) $(q "${A}/article.json" 'd["pages"] in (1, 2), d["last_page_fill"] is not None')" "%PDF (True, True)"
+    python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["table"]["rows"][0]["cells"][2] = "About " + "protein" * 30 + ".[^1]"; json.dump(d, open(sys.argv[2], "w"))' "${F}/report.json" "${F}/long.json"
+    vs pdf --article "${F}/long.json" > /dev/null 2>&1 || true
+    set +e; vs pdf --proof "${F}/long.json" > "${F}/proof.json" 2> /dev/null; rc=$?; set -e
+    t "real browser: the proof measures the layout: a long word wraps, no glitch" "${rc} $(q "${F}/proof.json" 'd["problems"], d["pages"] >= 1') $(head -c 4 "${F}/long.proof.png" | tail -c 3)" "0 ([], True) PNG"
 fi
 t "the sound chunks not kept"    "$(ls "${A}/speech" | tr '\n' ' ')" "c0001.json c0002.json "
 # the transcript alone: no chat endpoint needed; the sound to the speech endpoint only, with its own key

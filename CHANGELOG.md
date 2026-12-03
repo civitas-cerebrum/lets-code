@@ -70,7 +70,7 @@ model on your own hardware:
   "what was said, and what we found" table, details in footnotes), printed
   with `video pdf --article`. Every note carries a clickable link.
   Before the PDF is opened, a team-only PDF proofer (`video pdf --proof`
-  plus a look at every printed page) checks it against the standard and
+  measures layout glitches in Chrome; the proofer looks at every printed page for design integrity) checks it against the standard and
   the report, and the fact-checker fixes what it finds, for up to three
   rounds. Not on Termux, whose always-on
   expert line is full

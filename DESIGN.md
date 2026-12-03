@@ -1630,11 +1630,19 @@ It runs `video pdf --proof`, a mechanical check with no model:
 - no link or id appears in the text;
 - no sentence runs over 25 words.
 
+It then measures the page in Chrome as printed. It finds blocks that run
+past the margin, content that is cut off, boxes with no inner padding,
+and blocks that overlap. Only the outermost glitch is named. The first
+real-browser run found one: a long unbroken word in a table cell pushed
+the table past the margin, and cells now wrap.
+
 It also screenshots the printed pages side by side. They are laid out in
 CSS columns the size of an A4 content box, so the screen breaks them
 where print does, with no PDF rasteriser needed. The proofer looks at
 every page and compares the JSON with the standard in method.md and with
-report.md. It returns APPROVE or REVISE, with the exact fix to the JSON
+report.md. It judges the design's integrity as well: padding, spacing,
+alignment, overlaps, clipping, fonts and colours. It returns APPROVE or
+REVISE, with the exact fix to the JSON
 for each finding. The fact-checker fixes, reprints and proofs again, for
 at most three rounds, then opens the PDF and names any finding still
 open. It is not a second template: `video pdf

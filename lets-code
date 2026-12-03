@@ -744,6 +744,16 @@ xhigh_room = int(os.environ.get("LC_XHIGH_ROOM") or 8192)
 # output cap for xhigh requests alone when the model's cap is too small (unpinned caps only)
 xhigh_cap = int(os.environ.get("LC_XHIGH_CAP") or 0)
 
+def xhigh_request_cap():
+    # the output cap xhigh requests carry on their own (samplingParamsByThinkingLevel),
+    # or 0 when xhigh uses the model's cap: a thinking model off OpenRouter whose cap
+    # leaves no answer room after xhigh's budget, while xhigh's own cap does
+    if reasoning != "true" or "openrouter.ai" in base:
+        return 0
+    if cap - xhigh_budget < xhigh_room and xhigh_cap - xhigh_budget >= xhigh_room:
+        return xhigh_cap
+    return 0
+
 def upsert(path, mutate):
     doc = {}
     if os.path.exists(path):
@@ -903,7 +913,7 @@ def to_models(doc):
         # the other levels keep theirs. max stays unmapped and so clamps to
         # xhigh when it is on.
         xhigh_params = {"thinking_token_budget": xhigh_budget}
-        if cap - xhigh_budget < xhigh_room and xhigh_cap - xhigh_budget >= xhigh_room:
+        if xhigh_request_cap():
             # pi sends one of the two fields (detected per server); both
             # carry the same value, so whichever the server reads agrees
             xhigh_params.update({"max_tokens": xhigh_cap, "max_completion_tokens": xhigh_cap})
@@ -952,8 +962,12 @@ def to_settings(doc):
     # the room pi keeps free: the reply budget, plus a margin for its own
     # estimate of the context (characters / 4) running below what the server
     # counts (code tokenizes nearer 3): at a 32k window, without it, a
-    # session filled its context and never compacted
-    overrides[provider + "/" + model] = {"reserveTokens": cap + min(ctx // 6, 16384)}
+    # session filled its context and never compacted. The reply budget is the
+    # largest a request may ask for: xhigh's own cap when it has one, or a
+    # session at xhigh crosses the window by exactly that difference (seen:
+    # 212,993 + 49,152 against a 262,144 window, reserve 49,152, and the
+    # compaction request itself refused for the same reason)
+    overrides[provider + "/" + model] = {"reserveTokens": max(cap, xhigh_request_cap()) + min(ctx // 6, 16384)}
     compaction["modelOverrides"] = overrides
     compaction["enabled"] = True  # auto-compaction explicit, not pi's implicit default
     doc["compaction"] = compaction
@@ -5873,6 +5887,16 @@ const OVERHEAD_TOKENS = 4096;   // pi's summary prompt and system prompt, with r
 export const isTooLong = (e: unknown): boolean =>
 	/maximum context length|context length|context window|too many tokens|prompt is too long|context_length_exceeded|reduce the length/i.test(String((e as any)?.message ?? e));
 
+/** The output cap the thinking level's samplingParams send, 0 when none. pi merges them into
+ *  every request after its own max_tokens, the summary's too, so they win: lets-code gives
+ *  xhigh its own (49152 at a 262k window), and sizing by pi's cap alone (32768) left a
+ *  212,993-token conversation to pi's one request, 1 token over the window. max clamps to xhigh. */
+export function levelCap(model: any, level?: string): number {
+	const p = model?.samplingParamsByThinkingLevel ?? {};
+	const q = p[level ?? ""] ?? (level === "max" ? p.xhigh : undefined) ?? {};
+	return Math.max(Number(q.max_tokens) || 0, Number(q.max_completion_tokens) || 0);
+}
+
 /** Characters one part may hold: the window less the summary's output budget, pi's prompt and the summary carried in. */
 export function partBudget(window: number, maxOut: number, carriedChars: number, scale = 1): number {
 	return Math.floor(((window - maxOut - OVERHEAD_TOKENS) * CHARS_PER_TOKEN - carriedChars) * scale);
@@ -5907,7 +5931,7 @@ export async function fitCompaction(prep: any, model: any, auth: { apiKey?: stri
 	const msgs: any[] = prep?.messagesToSummarize ?? [];
 	if (!window || !msgs.length) return undefined;
 	const reserve = Number(prep.settings?.reserveTokens) || 16384;
-	const maxOut = Math.min(Math.floor(0.8 * reserve), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY);
+	const maxOut = Math.max(Math.min(Math.floor(0.8 * reserve), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY), levelCap(model, o.thinkingLevel));
 	const size = (m: any) => deps.serializeConversation(deps.convertToLlm([m])).length + 2;
 	const carriedIn = String(prep.previousSummary ?? "").length;
 	if (msgs.reduce((a, m) => a + size(m), 0) <= partBudget(window, maxOut, carriedIn)) return undefined;

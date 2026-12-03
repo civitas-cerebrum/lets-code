@@ -40,13 +40,17 @@ function server(window, cpt = 3) {
 		if (input + maxOut > window) throw new Error(`Summarization failed: 400: {"message":"This model's maximum context length is ${window} tokens. However, you requested ${maxOut} output tokens and your prompt contains at least ${input} input tokens. Please reduce the length of the input prompt"}`);
 		return `summary of ${msgs.map((m) => m.id).join(",")}${prev ? ` after (${prev})` : ""}`;
 	};
-	const maxOutOf = (model, reserve) => Math.min(Math.floor(0.8 * reserve), model.maxTokens);
+	// as pi: its own cap, then the level's samplingParams merged over it
+	const maxOutOf = (model, reserve, level) => {
+		const q = model.samplingParamsByThinkingLevel?.[level] ?? (level === "max" ? model.samplingParamsByThinkingLevel?.xhigh : undefined);
+		return q?.max_tokens ?? Math.min(Math.floor(0.8 * reserve), model.maxTokens);
+	};
 	return {
 		calls,
 		deps: {
 			serializeConversation, convertToLlm,
-			generateSummary: async (msgs, model, reserve, _k, _h, _s, _ci, prev) => ask(msgs, prev, maxOutOf(model, reserve)),
-			compact: async (prep, model) => ({ summary: ask(prep.messagesToSummarize, prep.previousSummary, maxOutOf(model, prep.settings.reserveTokens)), firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { kept: prep.marker } }),
+			generateSummary: async (msgs, model, reserve, _k, _h, _s, _ci, prev, level) => ask(msgs, prev, maxOutOf(model, reserve, level)),
+			compact: async (prep, model, _k, _h, _ci, _s, level) => ({ summary: ask(prep.messagesToSummarize, prep.previousSummary, maxOutOf(model, prep.settings.reserveTokens, level)), firstKeptEntryId: prep.firstKeptEntryId, tokensBefore: prep.tokensBefore, details: { kept: prep.marker } }),
 		},
 	};
 }
@@ -104,6 +108,27 @@ const m = await load();
 	const c = m.clip(huge[1], 1000);
 	check("clip keeps head and tail and names the cut", [c.content[0].text.startsWith("H"), c.content[0].text.endsWith("T"), /characters cut/.test(c.content[0].text), c.content[0].text.length < 1100], [true, true, true, true]);
 	check("clip leaves image data alone", m.clip({ content: [{ type: "image", data: "z".repeat(5000) }] }, 10).content[0].data.length, 5000);
+}
+{
+	// the reported failure: xhigh sends its own max_tokens 49152 (samplingParamsByThinkingLevel), and a
+	// conversation that fits pi's 32768 cap was left to pi: 212,993 + 49,152 = 262,145, refused
+	const xm = { ...model, samplingParamsByThinkingLevel: { xhigh: { thinking_token_budget: 32768, max_tokens: 49152, max_completion_tokens: 49152 } } };
+	const mid = Array.from({ length: 106 }, (_, i) => msg(i, 6000));   // ~213k tokens at 3 characters a token
+	const s0 = server(262144);
+	let err = "";
+	try { await s0.deps.compact(prep(mid), xm, undefined, undefined, undefined, undefined, "xhigh"); } catch (e) { err = String(e.message); }
+	check("xhigh: pi's single request is refused (the reported failure)", /requested 49152 output tokens/.test(err), true);
+	const s = server(262144);
+	const r = await m.fitCompaction(prep(mid), xm, {}, s.deps, { thinkingLevel: "xhigh" });
+	check("xhigh: summarized in parts", s.calls.length > 1, true);
+	check("xhigh: every request fits with the 49152 the level sends", s.calls.every((c) => c.maxOut === 49152 && c.input + c.maxOut <= 262144), true);
+	check("xhigh: the compaction is pi's", r?.firstKeptEntryId, "keep-1");
+	const s2 = server(262144);
+	await m.fitCompaction(prep(mid), xm, {}, s2.deps, { thinkingLevel: "max" });
+	check("max clamps to xhigh: sized for 49152 too", s2.calls.length > 1 && s2.calls.every((c) => c.input + c.maxOut <= 262144), true);
+	const s3 = server(262144);
+	check("high (pi's 32768 cap): the same conversation still fits one request, left to pi", await m.fitCompaction(prep(mid), xm, {}, s3.deps, { thinkingLevel: "high" }), undefined);
+	check("levelCap: xhigh, max, high, none", [m.levelCap(xm, "xhigh"), m.levelCap(xm, "max"), m.levelCap(xm, "high"), m.levelCap(model, "xhigh")], [49152, 49152, 0, 0]);
 }
 check("size errors are recognised", [m.isTooLong(new Error("This model's maximum context length is 262144 tokens")), m.isTooLong(new Error("401"))], [true, false]);
 {

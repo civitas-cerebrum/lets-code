@@ -1574,6 +1574,38 @@ a live model), readings by a model other than the one above, and an
 analysis on a real speech server. Not in this version: a local HTTP
 service over the same verbs (`--serve`).
 
+### Fact-checker
+
+The fact-checker checks what an article or a video claims. It is the
+method of a session that did it by hand (a news video on an export-control
+bill): the claims in a table with a rating each, where the ones it could
+not check stayed "unverifiable from here (no web access)". The fact-checker
+is a lead whose team is two routed experts, so neither the web nor the
+video is new code: the `researcher` checks claims against independent
+sources, the `video` expert transcribes the video and reads what it shows
+(the bill's number was read from its page on screen). The lead lists the
+claims, briefs, rates and writes the report; it searches and samples
+nothing itself, because that fills its context and skips their methods.
+
+The claim is the unit: atomic, verbatim with a plain restatement, and
+whole (number, unit, scope, date, qualifier), since scope is what is most
+often wrong. The ratings are the ones that session needed beyond true and
+false: outdated (a headcount from years before, with both values),
+misleading (true words, a wrong term: "sanctions" for export controls),
+overstated ("seize" for "regulate"), unverifiable, and opinion or
+prediction labelled, not rated. One source alone never makes a claim
+accurate. Claims go to the researcher in topic groups of three to six,
+all at once, at most three runs by default: each researcher run can take
+45 minutes, so the lead's timeout is two hours. A second round is only for
+claims whose rating turns on a contradiction.
+
+It is not on Termux. Every routed expert's entry goes into the always-on
+line, which keeps its full form only under 1000 characters; on Termux it
+was 999 before this one, and past the budget every entry shrinks to its
+keywords. On Linux and macOS its entry takes the line from 913 to 989.
+The launch skips it there, and its `platform` says so for a user who
+copies the file.
+
 ## Script layout
 
 The script is one file, built in order: header and logging; probing

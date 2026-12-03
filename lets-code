@@ -22747,6 +22747,7 @@ ARTICLE_CSS = """
   .sources { margin-top: 12px; padding-left: 20px; font-size: 9pt; color: #8a91a0; line-height: 1.5; }
   sup.fn { font-size: 0.7em; line-height: 0; color: #e08a6d; margin-left: 1px; }
   .sources li { margin-bottom: 3px; overflow-wrap: anywhere; }
+  .sources a { color: #9db4d8; text-decoration: underline; }
   .keypoints li::before { content: ""; position: absolute; left: 2px; top: 7px; width: 7px; height: 7px; border-radius: 2px; background: #e0603a; }
 """
 # The pages as Chrome's print would break them, estimated on the screen layout at the page's width: a block kept
@@ -22846,6 +22847,14 @@ def inline(text):
     return re.sub(r"(?<![\w*])\*(?=\S)(.+?)(?<=\S)\*(?![\w*])", r"<em>\1</em>", t)
 
 
+URL = re.compile(r"https?://[^\s<>\"]+[^\s<>\".,;:!?)\]]")
+
+
+def linked(text):
+    """A note with its links clickable (the text already escaped)."""
+    return URL.sub(lambda m: f'<a href="{m.group(0)}">{m.group(0)}</a>', inline(text))
+
+
 def article_html(a, date, measure=False, scale=1.0):
     """The page: kicker, headline, dek, meta line, key points, the sections with the facts and the pull quote after
     the second, the assessment, the footer. A report (--article): the assessment first, the table after the key
@@ -22888,7 +22897,7 @@ def article_html(a, date, measure=False, scale=1.0):
     if a["footer"]:
         out.append(f'<div class="footer">{inline(a["footer"])}</div>')
     if a.get("sources"):
-        out.append(f'<ol class="sources" aria-label="{html.escape(L["sources"])}">' + "".join(f"<li>{inline(x)}</li>" for x in a["sources"]) + "</ol>")
+        out.append(f'<ol class="sources" aria-label="{html.escape(L["sources"])}">' + "".join(f"<li>{linked(x)}</li>" for x in a["sources"]) + "</ol>")
     out.append("</div>")
     script = f"<script>{MEASURE_JS}</script>" if measure else ""
     return (f'<!DOCTYPE html>\n<html lang="{a["lang"]}">\n<head>\n<meta charset="UTF-8">\n'
@@ -23132,6 +23141,9 @@ def pdf_from_file(args):
     a = clean_article(d, long=True)
     if not a["title"] or not (a["sections"] or a["table"] or a["key_points"]):
         raise Stop("--article: a title and some content (sections, a table or key points)")
+    bare = [str(i) for i, x in enumerate(a["sources"], 1) if not URL.search(x)]
+    if bare:
+        raise Stop(f"--article: every source note carries its link (http or https); note {', '.join(bare)} has none")
     out = os.path.abspath(args.out or os.path.splitext(src)[0] + ".pdf")
     if not out.lower().endswith(".pdf") or not os.path.isdir(os.path.dirname(out)):
         raise Stop(f"--out names a .pdf file in a folder that exists (got: {shown(out)})")
@@ -23569,7 +23581,8 @@ put the detail in `sources`, item n.
   `paragraphs`: what to keep in mind, in one or two sentences.
 - `footer`: one sentence: checked against independent sources, the date.
 - `sources`: the footnotes in order, each "what it says, the publisher,
-  the date, the link".
+  the date, the link". Every note ends with its full https link: one
+  with no link is not a source; the print refuses a note without one.
 - `labels`: `key_points` "Things to remember", `assessment` "Our
   verdict", `sources` "Notes and sources", `read` "Reading time",
   `minutes` "min", in the report's language.

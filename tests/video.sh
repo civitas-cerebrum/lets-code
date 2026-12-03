@@ -579,7 +579,7 @@ cat > "${F}/report.json" <<'JSON'
                     {"cells": ["Could not be checked", "A cure", "No study found."], "tone": "loud"}]},
  "sections": [{"heading": "Mercury", "paragraphs": ["Big fish hold more mercury.[^2]"]}],
  "assessment": {"verdict": "Overall: Use with care (C)", "paragraphs": ["Eat it, not every day."]},
- "footer": "Checked against independent sources.", "sources": ["Food table, 2024, https://example.org/a", "Health agency advice, 2025"],
+ "footer": "Checked against independent sources.", "sources": ["Food table, 2024, https://example.org/a", "Health agency advice, 2025, https://example.org/b?x=1&y=2."],
  "labels": {"key_points": "Things to remember", "assessment": "Our verdict", "sources": "Notes and sources"}}
 JSON
 cat > "${F}/opener.py" <<'PY'
@@ -595,6 +595,10 @@ t "article: the verdict first, under the headline" "$(grep -oE 'class="(meta|ver
 t "article: footnote marks, escaped markup, its language" "$(grep -o '<sup class="fn">[0-9]</sup>' "${RH}" | wc -l | tr -d ' ') $(grep -c 'Is tuna as healthy as &lt;they&gt; say?' "${RH}") $(grep -c '<html lang="tr">' "${RH}")" "4 2 1"
 FAKE_OVER=0.5 vs pdf --article "${F}/report.json" > /dev/null 2> "${F}/pdf.err"
 t "article: for any reader the type is never scaled down" "$(grep -c 'zoom: 0\.' "${RH}" || true) $(grep -cE '^video: [0-9]+ pages?, scale 1(\.[0-9]+)?;' "${F}/pdf.err")" "0 1"
+t "article: the notes' links clickable, the full stop outside" "$(grep -c '<a href="https://example.org/a">https://example.org/a</a>' "${RH}") $(grep -c '<a href="https://example.org/b?x=1&amp;y=2">https://example.org/b?x=1&amp;y=2</a>\.' "${RH}")" "1 1"
+python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["sources"].append("A book, no link"); json.dump(d, open(sys.argv[2], "w"))' "${F}/report.json" "${F}/bare.json"
+set +e; out="$(vs pdf --article "${F}/bare.json" 2>&1)"; rc=$?; set -e
+t "article: a note without a link refused" "${rc} $(printf '%s\n' "${out}" | grep -c 'note 3 has none') $([ -e "${F}/bare.pdf" ] && echo printed || echo none)" "3 1 none"
 set +e; out="$(vs pdf "$(basename "${A}")" --dir "${F}/an" --article "${F}/report.json" 2>&1)"; rc=$?; set -e
 t "article and a job: refused" "${rc} $(printf '%s\n' "${out}" | grep -c '^video: give a job id or --article, not both')" "3 1"
 unset VIDEO_CHROME

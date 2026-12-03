@@ -1618,7 +1618,7 @@ table "what was said, and what we found" with the finding in words a
 reader knows (correct, out of date, exaggerated, wrong, could not be
 checked) coloured by tone, and a paragraph only where a finding needs
 explaining. Every detail (the figures, who says so, the dates, the
-links) is a numbered footnote. It is not a second template: `video pdf
+links) is a numbered footnote, and every footnote carries its link, clickable in the PDF: a reader can open each source, and the print refuses a note without one. It is not a second template: `video pdf
 --article FILE.json` prints any page in the article's shape, with a
 table and its notes, through the same layout, fit and print check, with
 no job and no model call; for such a report the type is never scaled

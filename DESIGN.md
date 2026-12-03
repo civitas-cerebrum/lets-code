@@ -195,10 +195,10 @@ solution; a refactor went 4 edits without a test run; the model's thinking
 hand-evaluated Python in 58 % of hard-task blocks and blamed its own test
 expectations six times as often as its code. Each rule answers one of
 these: default bash timeout, continuation of a cut-off reply, wrap-up hint,
-test reminder, required executed verification, and the auto thinking level
-(off until a struggle signal, back to off when tests pass). Replayed over
-the benchmark, no signal fired on easy tasks and every thinking-off session
-that thrashed on a hard task tripped one within 1 to 4 minutes.
+test reminder, and required executed verification. The dynamic thinking
+levels (auto, adaptive: off or medium, raised on a struggle signal) were
+removed in 2026-12: tuned on that benchmark, opt-in, and their main lever
+(thinking off) is ignored by the models used since.
 
 For the test reminder and the verification check, an edit counts as a
 source change unless the file is documentation or text (`NONCODE_RE`:
@@ -569,15 +569,11 @@ so picking A, B, A quickly passes on all three. The main session's level
 is kept aside (with its file) when a copy opens and put back when that same
 session opens again: pi reopens it at its default, not at the level it had; `/resume` of another session from the copy, or a switch that
 does not happen, drops it. In place the TUI holds the main session: its
-`thinking_level_select` events are its own (pi's, or the agent guard's
-bursts and dials) and are neither passed on nor undone; there Shift+Tab and
+`thinking_level_select` events are its own and are neither passed on nor undone; there Shift+Tab and
 `/thinking <level>` are taken by the key hook and sent to the child. A level picked
 in a session is never saved as a default (lets-code adopts only a default
 the user sets in pi, see `lc_thinking_default`), so a child's level cannot
-become the main session's. The agent
-guard in a child (depth > 0) rests at the level the child started at (its
-agent file's): no reset to BASE at session start, no dial to BASE on a red
-test or to DOWN once green, and a burst ends back at that level. `/subagents` alone always opens the navigator:
+become the main session's. `/subagents` alone always opens the navigator:
 its argument completions appear only once a letter is typed (pi 0.87 takes
 Enter for a highlighted completion, which turned `/subagents ` into a
 subcommand).

@@ -29,7 +29,7 @@ function check(name, got, want) {
 // Each load gets its own copy so module-level env reads see that load's env.
 let loads = 0;
 async function load(env) {
-	for (const k of ["LETS_CODE_AGENT_GUARD_ON", "LETS_CODE_THINKING_AUTO", "LETS_CODE_BASH_TIMEOUT", "LETS_CODE_WRAP_TURNS", "LETS_CODE_WRAP_MINUTES", "LETS_CODE_AGENT_GUARD_LOG", "LETS_CODE_BURST_TURNS", "LETS_CODE_MAX_BURSTS", "LETS_CODE_FINAL_REVIEW", "LETS_CODE_PLAN_BURST", "LETS_CODE_PLAN_LEVEL", "LETS_CODE_THINKING_BASE", "LETS_CODE_THINKING_DOWN", "LETS_CODE_FIRM_STOP", "LETS_CODE_LOOP_NUDGE", "LETS_CODE_LOOP_STOP", "LETS_CODE_SUBAGENT_DEPTH"]) delete process.env[k];
+	for (const k of ["LETS_CODE_AGENT_GUARD_ON", "LETS_CODE_BASH_TIMEOUT", "LETS_CODE_WRAP_TURNS", "LETS_CODE_WRAP_MINUTES", "LETS_CODE_AGENT_GUARD_LOG", "LETS_CODE_FIRM_STOP", "LETS_CODE_LOOP_NUDGE", "LETS_CODE_LOOP_STOP", "LETS_CODE_SUBAGENT_DEPTH"]) delete process.env[k];
 	Object.assign(process.env, env);
 	const f = join(work, `agentguard-${loads++}.ts`);
 	writeFileSync(f, src);
@@ -157,294 +157,6 @@ for (const off of ["0", "off"]) {
 	check("WRAP_TURNS=0: no wrap note and no firm stop", any, false);
 }
 
-// --- dynamic thinking: bursts to the ceiling with a goal, end on resolution / turn cap / passing tests
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_BURST_TURNS: "3" });
-	await h.emit("session_start", {});
-	check("auto starts off", h.pi.level, "off");
-	await edit(h, "calc.py", false);
-	check("one failed edit: still off", h.pi.level, "off");
-	await edit(h, "calc.py", false);
-	check("two failed edits: jumps to the ceiling", h.pi.level, "high");
-	const r = await turn(h);
-	check("goal message on the next turn end", /Thinking raised to high because: 2 failed edits in a row/.test(r?.entries?.[0]?.content ?? ""), true);
-	check("goal message asks for a hypothesis confirmed by running code", /state your best hypothesis.*confirm it by running code/.test(r?.entries?.[0]?.content ?? ""), true);
-	check("goal message does not force a request", r?.continue, undefined);
-	await turn(h);
-	check("unresolved after 1 burst turn: still up", h.pi.level, "high");
-	await edit(h, "calc.py");
-	await turn(h);
-	check("a successful edit resolves the trigger: back to off", h.pi.level, "off");
-	await edit(h, "calc.py", false);
-	check("counters reset after the burst", h.pi.level, "off");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_BURST_TURNS: "3" });
-	await h.emit("session_start", {});
-	for (const f of [4, 4, 4, 4]) { bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nFAILED (failures=" + f + ")", true); await edit(h, "calc.py"); }
-	check("same failures 3 runs: escalated", h.pi.level, "high");
-	await turn(h); await turn(h); await turn(h);
-	check("not resolved by 3 turns: still up before the cap", h.pi.level, "high");
-	await turn(h);
-	check("3 burst turns: back to off", h.pi.level, "off");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nFAILED (failures=4)", true);
-	check("no new signal yet: stays off", h.pi.level, "off");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nFAILED (failures=1)", true);
-	await edit(h, "calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nFAILED (failures=5)", true);
-	check("more failures after an edit: regression escalates", h.pi.level, "high");
-	await turn(h);
-	await edit(h, "calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nFAILED (failures=1)", true);
-	await turn(h);
-	check("failures back to the previous best: resolved", h.pi.level, "off");
-	// growth of the suite is not a regression: a test-file edit between the runs
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nFAILED (failures=1)", true);
-	await edit(h, "test_calc.py"); await edit(h, "calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 14 tests\n\nFAILED (failures=6)", true);
-	check("more failures after adding tests: not a regression", h.pi.level, "off");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	for (let i = 0; i < 3; i++) { bash(h, "python3 - <<'EOF'\nassert f(" + i + ") == 2\nEOF"); await result(h, "bash", "Traceback (most recent call last):\n  File \"<stdin>\", line 1\nAssertionError\n\nCommand exited with code 1", true); }
-	check("3 failing assertion scripts: not tool errors", h.pi.level, "off");
-	for (let i = 0; i < 3; i++) { bash(h, "python3 x" + i + ".py"); await result(h, "bash", "Traceback (most recent call last):\n  ...\nImportError: no module\n\nCommand exited with code 1", true); }
-	check("3 real crashes: escalated", h.pi.level, "high");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "medium" });
-	await h.emit("session_start", {});
-	for (let i = 0; i < 4; i++) { bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nFAILED (failures=" + (4 - i) + ")", true); await edit(h, "calc.py"); }
-	check("falling failures never escalate", h.pi.level, "off");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	await edit(h, "calc.py", false); await edit(h, "calc.py", false);
-	check("no escalation while tests pass", h.pi.level, "off");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_MAX_BURSTS: "1" });
-	await h.emit("session_start", {});
-	await edit(h, "calc.py", false); await edit(h, "calc.py", false);
-	check("burst 1", h.pi.level, "high");
-	await turn(h); await edit(h, "calc.py"); await turn(h);
-	check("burst 1 resolved", h.pi.level, "off");
-	await edit(h, "calc.py", false); await edit(h, "calc.py", false);
-	check("max bursts reached: no burst 2", h.pi.level, "off");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	await edit(h, "calc.py", false); await edit(h, "calc.py", false);
-	await turn(h);
-	const r = await turn(h, { stopReason: "stop", content: [{ type: "text", text: "I think the fix is..." }] });
-	check("thinking turn with no tool call: act nudge continues", r?.continue, true);
-	check("act nudge names the reason", /Act on your conclusion/.test(r?.entries?.[0]?.content ?? ""), true);
-	check("act nudge once per burst", (await turn(h, { stopReason: "stop", content: [] }))?.continue, undefined);
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
-	await h.emit("session_start", {});
-	await edit(h, "calc.py", false); await edit(h, "calc.py", false);
-	check("fixed level untouched without auto", h.pi.level, "medium");
-}
-
-// --- v6/v8: final review (after a struggle), heredoc syntax errors ignored
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	await edit(h, "calc.py", false); await edit(h, "calc.py", false);
-	check("struggle before the review: burst", h.pi.level, "high");
-	await turn(h);
-	await edit(h, "calc.py");
-	await turn(h);
-	check("burst resolved", h.pi.level, "off");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	const r = await h.emit("agent_before_settle", {});
-	check("passing and verified at settle: review burst continues", r?.continue, true);
-	check("review raises thinking to the ceiling", h.pi.level, "high");
-	check("review asks for every rule with its executed test", /list every rule it states.*executed test that covers it/.test(r?.entries?.[0]?.content ?? ""), true);
-	check("review is verification only", /verification step, not a refactor.*check its expected value against the task/.test(r?.entries?.[0]?.content ?? ""), true);
-	await turn(h);
-	check("after the review turn: back to off", h.pi.level, "off");
-	const r2 = await h.emit("agent_before_settle", {});
-	check("finishing after the review without a run: green-run nudge", /green run after the final review/.test(r2?.entries?.[0]?.content ?? ""), true);
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 12 tests\n\nOK");
-	check("green run after the review: settles, review only once", await h.emit("agent_before_settle", {}), undefined);
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	await edit(h, "calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nFAILED (failures=2)", true);
-	const r = await h.emit("agent_before_settle", {});
-	check("tests failing at settle: no review, failed-check nudge instead", /reported a failure/.test(r?.entries?.[0]?.content ?? ""), true);
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
-	await edit(h, "calc.py"); bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	check("fixed level, review auto: no review", await h.emit("agent_before_settle", {}), undefined);
-	const h3 = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_FINAL_REVIEW: "on" });
-	await edit(h3, "calc.py"); bash(h3, "python3 test_t.py"); await result(h3, "bash", "Ran 9 tests\n\nOK");
-	const r3 = await h3.emit("agent_before_settle", {});
-	check("fixed level, review on: review continues", r3?.continue, true);
-	check("fixed level, review on: level unchanged", h3.pi.level, "medium");
-	bash(h3, "python3 test_t.py"); await result(h3, "bash", "Ran 9 tests\n\nOK");
-	check("fixed level, review on: once", await h3.emit("agent_before_settle", {}), undefined);
-	const h2 = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_FINAL_REVIEW: "0" });
-	await edit(h2, "calc.py"); bash(h2, "python3 test_t.py"); await result(h2, "bash", "Ran 9 tests\n\nOK");
-	check("review disabled: settles", await h2.emit("agent_before_settle", {}), undefined);
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	for (let i = 0; i < 3; i++) { bash(h, "python3 - <<'EOF'\nx(" + i + "\nEOF"); await result(h, "bash", '  File "<stdin>", line 1\n    x(\n     ^\nSyntaxError: unexpected EOF\n\nCommand exited with code 1', true); }
-	check("heredoc syntax errors: no burst", h.pi.level, "off");
-	await result(h, "bash", '  File "/w/calc.py", line 9\nSyntaxError: invalid syntax', true);
-	await result(h, "bash", '  File "/w/calc.py", line 12\nIndentationError: unexpected indent', true);
-	check("2 syntax errors in a real file: burst", h.pi.level, "high");
-}
-
-// --- v7: plan burst, test-file noise
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_PLAN_BURST: "1" });
-	await h.emit("session_start", {});
-	check("plan burst: starts at the bounded plan level", h.pi.level, "low");
-	const ev = { systemPromptOptions: { sections: {} } };
-	await h.emit("before_agent_start", ev);
-	check("plan burst: plan section added", /list every rule the task states/.test(ev.systemPromptOptions.sections.lets_code_plan ?? ""), true);
-	await turn(h, { content: [{ type: "toolCall", name: "read", arguments: { path: "spec.md" } }] });
-	check("plan burst: still on while reading", h.pi.level, "low");
-	await turn(h, { content: [{ type: "toolCall", name: "write", arguments: { path: "calc.py" } }] });
-	check("plan burst: off once source is written", h.pi.level, "off");
-	const h2 = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_PLAN_BURST: "1" });
-	await h2.emit("session_start", {});
-	await turn(h2); await turn(h2);
-	check("plan burst: off after 2 turns at most", h2.pi.level, "off");
-	const h3 = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h3.emit("session_start", {});
-	check("no plan burst by default", h3.pi.level, "off");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	await edit(h, "test_calc.py", false); await edit(h, "test_calc.py", false); await edit(h, "tests/test_x.py", false);
-	check("failed edits to test files: no burst", h.pi.level, "off");
-	await result(h, "bash", '  File "/w/test_calc.py", line 41\n    ("$[ \'store\' ].book[ 0 ]", [books[0]]]),\n                                        ^\nSyntaxError: closing parenthesis', true);
-	await result(h, "bash", '  File "/w/test3.py", line 9\nSyntaxError: invalid syntax', true);
-	check("syntax errors in test files: no burst", h.pi.level, "off");
-}
-
-// --- stuck-tests burst after an earlier green run must still be resolvable
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	await edit(h, "test_calc.py");
-	for (let i = 0; i < 4; i++) { bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 12 tests\n\nFAILED (failures=2)", true); await edit(h, "calc.py"); }
-	check("stuck after an earlier green run: escalated", h.pi.level, "high");
-	const r = await turn(h);
-	check("goal names the real failing count", /2 test\(s\) still failing/.test(r?.entries?.[0]?.content ?? ""), true);
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 12 tests\n\nFAILED (failures=1)", true);
-	await turn(h);
-	check("fewer failures resolves it", h.pi.level, "off");
-}
-
-// --- v8: early "draft broadly wrong" burst, review only after a struggle, no bursts after the review
-{
-	const { mod } = await load({});
-	check("total: unittest", mod.testTotal("Ran 12 tests in 0.1s\n\nFAILED (failures=7)"), 12);
-	check("total: n passed, m failed", mod.testTotal("5 passed, 7 failed"), 12);
-	check("total: pass/fail words", mod.testTotal("value tests: 130 pass, 1 fail"), 131);
-	check("total: unknown", mod.testTotal("FAIL: a\nFAIL: b"), null);
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	await edit(h, "calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 10 tests\n\nFAILED (failures=6)", true);
-	check("first run with most tests failing: burst", h.pi.level, "high");
-	const hs = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await hs.emit("session_start", {});
-	bash(hs, "python3 test_t.py"); await result(hs, "bash", "Ran 6 tests\n\nFAILED (failures=4)", true);
-	check("small suite, 4 of 6 failing: no draft burst", hs.pi.level, "off");
-	const r = await turn(h);
-	check("draft goal says rethink the design", /6 of 10 tests fail on the first draft.*rewrite that part/.test(r?.entries?.[0]?.content ?? ""), true);
-	await edit(h, "calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 10 tests\n\nFAILED (failures=2)", true);
-	await turn(h);
-	check("down to a quarter failing: resolved", h.pi.level, "off");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 10 tests\n\nFAILED (failures=8)", true);
-	check("draft burst fires once per session (no edit in between: no regression either)", h.pi.level, "off");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 10 tests\n\nFAILED (failures=2)", true);
-	await edit(h, "calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 10 tests\n\nFAILED (failures=7)", true);
-	check("a late jump to most failing is a regression, not a draft burst", h.pi.level, "high");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	await edit(h, "calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 4 tests\n\nOK");
-	check("smooth session: no review", await h.emit("agent_before_settle", {}), undefined);
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	await edit(h, "calc.py", false); await edit(h, "calc.py", false); await turn(h); await edit(h, "calc.py"); await turn(h);
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	await h.emit("agent_before_settle", {}); await turn(h);
-	await edit(h, "test_rules.py");
-	for (let i = 0; i < 4; i++) { bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 14 tests\n\nFAILED (failures=3)", true); await edit(h, "calc.py"); }
-	check("after the review starts: no bursts", h.pi.level, "off");
-}
-
-// --- v9: adaptive thinking, resting at medium until the tests pass, off after, bursts to high
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_THINKING_BASE: "medium", LETS_CODE_THINKING_DOWN: "off" });
-	await h.emit("session_start", {});
-	check("adaptive: starts at base medium", h.pi.level, "medium");
-	await edit(h, "calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	check("adaptive: first green run -> still medium until the work settles", h.pi.level, "medium");
-	await turn(h);
-	check("adaptive: a turn without source edits after green -> dial down to off", h.pi.level, "off");
-	await edit(h, "test_calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 12 tests\n\nFAILED (failures=1)", true);
-	check("adaptive: a new test fails -> back to medium", h.pi.level, "medium");
-	const hr = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_THINKING_BASE: "medium" });
-	await hr.emit("session_start", {});
-	bash(hr, "python3 test_t.py"); await result(hr, "bash", "Ran 9 tests\n\nOK");
-	await edit(hr, "calc.py");
-	bash(hr, "python3 test_t.py"); await result(hr, "bash", "Ran 9 tests\n\nFAILED (failures=2)", true);
-	check("adaptive: green then a source edit breaks it -> regression burst to high", hr.pi.level, "high");
-	await edit(h, "calc.py", false); await edit(h, "calc.py", false);
-	check("adaptive: struggle -> burst to high", h.pi.level, "high");
-	await turn(h); await edit(h, "calc.py"); await turn(h);
-	check("adaptive: burst resolved while failing -> back to medium, not off", h.pi.level, "medium");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	await turn(h);
-	check("adaptive: green and settled -> off", h.pi.level, "off");
-	await h.emit("agent_before_settle", {});
-	check("adaptive: review after a burst runs at the ceiling", h.pi.level, "high");
-	await turn(h);
-	check("adaptive: after the review -> rest level (off, tests green)", h.pi.level, "off");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_THINKING_BASE: "medium" });
-	await h.emit("session_start", {});
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 5 tests\n\nOK");
-	await turn(h);
-	check("adaptive, easy task: green then a settled turn -> off", h.pi.level, "off");
-	check("adaptive, easy task: no review without a burst", await h.emit("agent_before_settle", {}), undefined);
-}
 
 // --- v10: firm stop after an ignored wrap-up (opt-in: LETS_CODE_FIRM_STOP=1)
 {
@@ -524,7 +236,7 @@ for (const off of ["0", "off"]) {
 	check("firm stop on, a test-file edit after the wrap-up: no firm stop", stopped, false);
 }
 
-// --- v11: test detection for unusual output, 40-turn signal needs a recognised run
+// --- test detection for unusual output
 {
 	const { mod } = await load({});
 	check("all inline tests passed", mod.testStatus("checking...\nall inline tests passed"), 0);
@@ -533,45 +245,15 @@ for (const off of ["0", "off"]) {
 	check("all tests passed but 2 failed is not green", mod.testStatus("all tests passed except: 2 failed"), 2);
 }
 {
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_THINKING_BASE: "medium" });
-	await h.emit("session_start", {});
-	bash(h, "cd /w && python3 test_jpath.py"); await result(h, "bash", "ran the suite\nlooks good: pass");
-	await turn(h);
-	check("test file exits 0 with 'pass': green, dial down", h.pi.level, "off");
-	bash(h, "python3 test_jpath.py"); await result(h, "bash", "Traceback (most recent call last):\n  File \"test_jpath.py\", line 9\nAssertionError\n\nCommand exited with code 1", true);
-	check("test file ends in AssertionError: red, back to medium", h.pi.level, "medium");
-	bash(h, "python3 - <<'EOF'\nassert 1\nEOF"); await result(h, "bash", "pass");
-	check("ad-hoc heredoc is not a test run", h.pi.level, "medium");
-}
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high" });
-	await h.emit("session_start", {});
-	for (let i = 0; i < 41; i++) await turn(h);
-	await result(h, "read", "file contents");
-	check("40 turns with no recognised test run: no burst", h.pi.level, "off");
-	bash(h, "python3 test_x.py"); await result(h, "bash", "Ran 4 tests\n\nFAILED (failures=1)", true);
-	check("after a recognised failing run, the 40-turn signal applies", h.pi.level, "high");
+	// a run of a test file that prints no known summary: exit status and output decide
+	const { mod } = await load({});
+	const d = new mod.Detector();
+	const run = (cmd, out, err = false) => { d.toolCall("bash", { command: cmd }); return d.toolResult("bash", err, out); };
+	check("test file exits 0 with 'pass': green", [run("cd /w && python3 test_jpath.py", "ran the suite\nlooks good: pass"), d.passing], [0, true]);
+	check("test file ends in AssertionError: red", [run("python3 test_jpath.py", "Traceback (most recent call last):\n  File \"test_jpath.py\", line 9\nAssertionError\n\nCommand exited with code 1", true), d.passing], [1, false]);
+	check("ad-hoc heredoc is not a test run", [run("python3 - <<'EOF'\nassert 1\nEOF", "pass"), d.passing], [null, false]);
 }
 
-// --- v12: dial down only once the work has settled after green; low as the adaptive down level
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_THINKING_BASE: "medium", LETS_CODE_THINKING_DOWN: "low" });
-	await h.emit("session_start", {});
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	await edit(h, "calc.py");
-	await turn(h);
-	check("green, then still editing source: stays medium", h.pi.level, "medium");
-	await turn(h);
-	check("next turn without source edits: dial down to low", h.pi.level, "low");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	await edit(h, "test_calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 11 tests\n\nFAILED (failures=1)", true);
-	check("red again: straight back to medium", h.pi.level, "medium");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	check("green again: re-armed, not yet down", h.pi.level, "medium");
-	await turn(h);
-	check("settled again: low", h.pi.level, "low");
-}
 
 // --- v13: no firm stop right after a failed command
 {
@@ -637,21 +319,15 @@ for (const off of ["0", "off"]) {
 	check("rerun passes: settles", await h.emit("agent_before_settle", {}), undefined);
 }
 
-// --- v14: only test runs count; probe/fuzz output changes nothing
+// --- only test runs count; probe/fuzz output changes nothing
 {
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_THINKING_BASE: "medium", LETS_CODE_THINKING_DOWN: "low" });
-	await edit(h, "calc.py"); bash(h, "python3 test_calc.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	await turn(h); await turn(h);
-	check("v14: green and settled -> low", h.pi.level, "low");
-	bash(h, "python3 fuzz_diff.py"); await result(h, "bash", "done, fails: 16");
-	await turn(h);
-	check("v14: fuzz 'fails: 16' after green: no escalation, stays low", h.pi.level, "low");
-	bash(h, "python3 probe.py"); await result(h, "bash", "FAIL: x\nFAIL: y\nFAIL: z");
-	await turn(h);
-	check("v14: probe FAIL lines: stays low", h.pi.level, "low");
-	bash(h, "cd w && python3 -m pytest -q | tail -3"); await result(h, "bash", "2 failed, 7 passed in 0.1s", true);
-	await turn(h);
-	check("v14: a real test run still counts (back to medium)", h.pi.level !== "low", true);
+	const { mod } = await load({});
+	const d = new mod.Detector();
+	const run = (cmd, out, err = false) => { d.toolCall("bash", { command: cmd }); return d.toolResult("bash", err, out); };
+	run("python3 test_calc.py", "Ran 9 tests\n\nOK");
+	check("fuzz 'fails: 16' after green: not a test run, still passing", [run("python3 fuzz_diff.py", "done, fails: 16"), d.passing], [null, true]);
+	check("probe FAIL lines: not a test run, still passing", [run("python3 probe.py", "FAIL: x\nFAIL: y\nFAIL: z"), d.passing], [null, true]);
+	check("a real test run still counts", [run("cd w && python3 -m pytest -q | tail -3", "2 failed, 7 passed in 0.1s", true), d.passing], [2, false]);
 }
 {
 	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
@@ -659,28 +335,6 @@ for (const off of ["0", "off"]) {
 		check(`v14: test command recognised: ${c}`, h.mod.TEST_RUN_RE.test(c), true);
 }
 
-// a subagent (depth > 0) starts at its agent file's level: no reset to BASE there
-{
-	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_THINKING_BASE: "medium", LETS_CODE_THINKING_DOWN: "off", LETS_CODE_SUBAGENT_DEPTH: "1" });
-	h.pi.level = "low";
-	await h.emit("session_start", {});
-	check("subagent: its own thinking level holds at session start", h.pi.level, "low");
-	await edit(h, "calc.py");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nFAILED (failures=1)", true);
-	check("subagent: a red test: stays at its start level, not BASE", h.pi.level, "low");
-	await edit(h, "calc.py", false); await edit(h, "calc.py", false);
-	check("subagent: a struggle still bursts", h.pi.level, "high");
-	await turn(h); await edit(h, "calc.py"); await turn(h);
-	check("subagent: the burst ends back at its start level", h.pi.level, "low");
-	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 9 tests\n\nOK");
-	await turn(h); await turn(h);
-	check("subagent: green and settled: no dial-down, its start level", h.pi.level, "low");
-	delete process.env.LETS_CODE_SUBAGENT_DEPTH;
-	const h0 = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_THINKING_AUTO: "high", LETS_CODE_THINKING_BASE: "medium" });
-	h0.pi.level = "low";
-	await h0.emit("session_start", {});
-	check("top session: reset to BASE at session start", h0.pi.level, "medium");
-}
 
 // --- loops (rule 16): the same call returning the same result acts at every level
 {
@@ -697,8 +351,8 @@ for (const off of ["0", "off"]) {
 		return { blocked: false, note };
 	};
 	const A = "grep -c DONE .oracle/lead-build-7.log", B = "grep -n itemsMatching .oracle/lead-build-7.log";
-	// the Inkling session: two greps alternating, both answering the same, no edit between (fixed level, no AUTO)
-	for (const [label, env] of [["fixed level", {}], ["dynamic (high)", { LETS_CODE_THINKING_AUTO: "high" }], ["subagent", { LETS_CODE_SUBAGENT_DEPTH: "1" }]]) {
+	// the Inkling session: two greps alternating, both answering the same, no edit between
+	for (const [label, env] of [["top session", {}], ["subagent", { LETS_CODE_SUBAGENT_DEPTH: "1" }]]) {
 		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", ...env });
 		const ctx = loopCtx();
 		const seq = [];

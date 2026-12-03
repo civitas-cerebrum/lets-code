@@ -6244,9 +6244,10 @@ pi_write_agentguard_extension() {
 //      for one detail (and getting them wrong) without editing anything.
 //  16. loops, at every thinking level (dynamic or fixed, top session or subagent): the
 //      same tool call (same tool, same input) returning the same result as its last
-//      run with no file edited in between counts as a loop. At the 3rd such result
-//      the result gets a note (LETS_CODE_LOOP_NUDGE); from the 5th the call is
-//      blocked (LETS_CODE_LOOP_STOP); after 3 blocked calls in a row with no new
+//      run with no file edited in between counts as a loop. The 2nd such result
+//      gets a note (LETS_CODE_LOOP_NUDGE=2) and the 3rd try is blocked
+//      (LETS_CODE_LOOP_STOP=2: blocked once 2 identical results are in; the owner's
+//      call, 2026-12-03, was 3rd / 5th); after 3 blocked calls in a row with no new
 //      result between them the run is aborted, so a subagent ends and reports. Other
 //      calls in between do not break the loop: an Inkling 2 Mini subagent alternated
 //      two greps of one log, both answering "DONE itemsMatching", 213 times in 2
@@ -6278,8 +6279,8 @@ const MAX_BURSTS = Math.max(0, Number(process.env.LETS_CODE_MAX_BURSTS ?? 8));
 const LOG = lcwNative(process.env.LETS_CODE_AGENT_GUARD_LOG ?? "");
 // the loop rule (16): note at LOOP_NUDGE identical results, block from LOOP_STOP, abort after LOOP_ABORT blocks
 const loopKnob = (v: string | undefined, dflt: number) => { const r = (v ?? "").trim().toLowerCase(); return OFF_WORDS.includes(r) ? 0 : Math.max(1, Math.floor(Number(r)) || dflt); };
-const LOOP_NUDGE = loopKnob(process.env.LETS_CODE_LOOP_NUDGE, 3);
-const LOOP_STOP = loopKnob(process.env.LETS_CODE_LOOP_STOP, 5);
+const LOOP_NUDGE = loopKnob(process.env.LETS_CODE_LOOP_NUDGE, 2);
+const LOOP_STOP = loopKnob(process.env.LETS_CODE_LOOP_STOP, 2);
 const LOOP_ABORT = 3;
 const MAX_LENGTH_NUDGES = 3;
 const TEST_REMIND_EDITS = 3;

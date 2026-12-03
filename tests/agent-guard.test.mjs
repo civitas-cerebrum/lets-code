@@ -703,12 +703,12 @@ for (const off of ["0", "off"]) {
 		const ctx = loopCtx();
 		const seq = [];
 		for (let i = 0; i < 14; i++) seq.push(await step(h, ctx, i % 2 ? B : A, "DONE itemsMatching"));
-		check(`loop ${label}: no note on the first two results of each call`, seq.slice(0, 4).map((r) => r.note), [false, false, false, false]);
-		check(`loop ${label}: note from the 3rd identical result`, [seq[4].note, seq[5].note], [true, true]);
-		check(`loop ${label}: calls run until 5 identical results each`, seq.slice(0, 10).every((r) => !r.blocked), true);
-		check(`loop ${label}: the 6th try of each is blocked`, [seq[10].blocked, seq[11].blocked], [true, true]);
-		check(`loop ${label}: the block names the loop`, /same result 5 times/.test(seq[10].reason), true);
-		check(`loop ${label}: aborted after 3 blocks in a row`, ctx.aborted >= 1 && seq[12].blocked, true);
+		check(`loop ${label}: no note on the first result of each call`, seq.slice(0, 2).map((r) => r.note), [false, false]);
+		check(`loop ${label}: note on the 2nd identical result`, [seq[2].note, seq[3].note], [true, true]);
+		check(`loop ${label}: calls run until 2 identical results each`, seq.slice(0, 4).every((r) => !r.blocked), true);
+		check(`loop ${label}: the 3rd try of each is blocked`, [seq[4].blocked, seq[5].blocked], [true, true]);
+		check(`loop ${label}: the block names the loop`, /same result 2 times/.test(seq[4].reason), true);
+		check(`loop ${label}: aborted after 3 blocks in a row`, ctx.aborted >= 1 && seq[6].blocked, true);
 		check(`loop ${label}: the person is told`, ctx.said.some((m) => /loop guard/.test(m)), true);
 	}
 	{
@@ -723,17 +723,16 @@ for (const off of ["0", "off"]) {
 		// an edit in between: the next identical result starts over
 		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
 		const ctx = loopCtx();
-		const a = []; for (let i = 0; i < 4; i++) a.push(await step(h, ctx, "python3 test_x.py", "1 failed"));
-		check("loop: note at the 3rd and 4th", [a[2].note, a[3].note], [true, true]);
+		const a = []; for (let i = 0; i < 3; i++) a.push(await step(h, ctx, "python3 test_x.py", "1 failed"));
+		check("loop: run, note at the 2nd, the 3rd try blocked", a.map((r) => [r.note, r.blocked]), [[false, false], [true, false], [false, true]]);
 		edit(h, "x.py");
-		const b = []; for (let i = 0; i < 6; i++) b.push(await step(h, ctx, "python3 test_x.py", "1 failed"));
-		check("loop: after an edit the count starts over", [b[0].note, b[1].note, b[2].note], [false, false, true]);
-		check("loop: ... and blocks only after 5 more", [b[4].blocked, b[5].blocked], [false, true]);
+		const b = []; for (let i = 0; i < 3; i++) b.push(await step(h, ctx, "python3 test_x.py", "1 failed"));
+		check("loop: after an edit the count starts over", b.map((r) => [r.note, r.blocked]), [[false, false], [true, false], [false, true]]);
 		check("loop: one block alone does not abort", ctx.aborted, 0);
 	}
 	{
-		// a parallel batch: both calls announced before either result
-		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		// a parallel batch: both calls announced before either result (note at the 3rd, no block: bookkeeping only)
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_LOOP_NUDGE: "3", LETS_CODE_LOOP_STOP: "0" });
 		const ctx = loopCtx();
 		let notes = 0;
 		for (let i = 0; i < 3; i++) {

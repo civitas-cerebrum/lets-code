@@ -526,6 +526,9 @@ if "--dump-dom" in sys.argv:   # the measure: the sections times the type scale;
     z = re.search(r'zoom: ([\d.]+)', page); load = page.count("<h2>") * (float(z.group(1)) if z else 1.0)
     pages, fill = (4, "0.300") if load > float(os.environ.get("FAKE_OVER", "4.3")) else (2, "0.800" if load >= 3.9 else "0.200")
     print(f'<html><body data-pages="{pages}" data-fill="{fill}">{len(page)}</body></html>')
+shot = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--screenshot=")]
+if shot:   # the proof's screenshot: a PNG's signature is enough here
+    open(shot[0], "wb").write(b"\x89PNG\r\n\x1a\n")
 out = [a.split("=", 1)[1] for a in sys.argv if a.startswith("--print-to-pdf=")]
 if out:   # two pages; FAKE_PRINT_EXTRA: a line spills onto a third at the template's own scale
     n = 3 if os.environ.get("FAKE_PRINT_EXTRA") and "zoom: " not in page else 2
@@ -572,7 +575,7 @@ t "pdf: --out in a folder that is not there: refused" "${rc} $(printf '%s\n' "${
 # ---- `video pdf --article`: a page already written (a fact-check report) in the same template, no job, no model
 cat > "${F}/report.json" <<'JSON'
 {"lang": "tr", "kicker": "Fact check · Health", "title": "Is tuna as healthy as <they> say?", "dek": "Mostly yes, with one limit.",
- "key_points": ["Tuna has protein.[^1]", "Eat it twice a week at most."],
+ "key_points": ["Tuna has protein.[^1]", "Eat it twice a week at most.", "Ask a doctor when pregnant."],
  "table": {"title": "What was said, and what we found", "columns": ["Finding", "What was said", "What is true"],
            "rows": [{"cells": ["Correct", "High in protein", "About 25 g per 100 g.[^1]"], "tone": "good"},
                     {"cells": ["Wrong", "Safe every day", "Limits apply.[^2]"], "tone": "bad"},
@@ -590,7 +593,7 @@ rm -f "${F}/requests.jsonl" "${F}/opened.txt"
 set +e; VIDEO_OPEN="${F}/opener.py" vs pdf --article "${F}/report.json" --open > "${F}/pdf.out" 2> "${F}/pdf.err"; rc=$?; set -e
 RH="${F}/report.html"
 t "article: printed beside the JSON, opened, no model call" "${rc} $(cat "${F}/pdf.out") $(head -c 4 "${F}/report.pdf") $(tr '\\' / < "${F}/opened.txt") $([ -s "${F}/requests.jsonl" ] && echo calls || echo none)" "0 ${F}/report.pdf %PDF ${F}/report.pdf none"
-t "article: the claims table, its tones, the notes" "$(grep -o 'class="tone-[a-z]*"' "${RH}" | tr '\n' ' ') $(grep -c '<th>What was said</th>' "${RH}") $(grep -o '<li>' "${RH}" | wc -l | tr -d ' ') $(grep -c 'aria-label="Notes and sources"' "${RH}")" "class=\"tone-good\" class=\"tone-bad\" class=\"tone-none\"  1 4 1"
+t "article: the claims table, its tones, the notes" "$(grep -o 'class="tone-[a-z]*"' "${RH}" | tr '\n' ' ') $(grep -c '<th>What was said</th>' "${RH}") $(grep -o '<li>' "${RH}" | wc -l | tr -d ' ') $(grep -c 'aria-label="Notes and sources"' "${RH}")" "class=\"tone-good\" class=\"tone-bad\" class=\"tone-none\"  1 5 1"
 t "article: the verdict first, under the headline" "$(grep -oE 'class="(meta|verdict|keypoints|tablewrap|footer|sources)"' "${RH}" | sed 's/class=//; s/"//g' | tr '\n' ' ')" "meta verdict keypoints tablewrap footer sources "
 t "article: footnote marks, escaped markup, its language" "$(grep -o '<sup class="fn">[0-9]</sup>' "${RH}" | wc -l | tr -d ' ') $(grep -c 'Is tuna as healthy as &lt;they&gt; say?' "${RH}") $(grep -c '<html lang="tr">' "${RH}")" "4 2 1"
 FAKE_OVER=0.5 vs pdf --article "${F}/report.json" > /dev/null 2> "${F}/pdf.err"
@@ -599,6 +602,28 @@ t "article: the notes' links clickable, the full stop outside" "$(grep -c '<a hr
 python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); d["sources"].append("A book, no link"); json.dump(d, open(sys.argv[2], "w"))' "${F}/report.json" "${F}/bare.json"
 set +e; out="$(vs pdf --article "${F}/bare.json" 2>&1)"; rc=$?; set -e
 t "article: a note without a link refused" "${rc} $(printf '%s\n' "${out}" | grep -c 'note 3 has none') $([ -e "${F}/bare.pdf" ] && echo printed || echo none)" "3 1 none"
+# ---- `video pdf --proof`: the printed report checked against the plain-language standard, and its pages to look at
+vs pdf --article "${F}/report.json" > /dev/null 2>&1
+set +e; vs pdf --proof "${F}/report.json" > "${F}/proof.json" 2> "${F}/proof.err"; rc=$?; set -e
+t "proof: a report to the standard passes, its pages to look at" "${rc} $(q "${F}/proof.json" 'd["problems"], d["pages"], d["screenshot"]') $(head -c 4 "${F}/report.proof.png" | tail -c 3) $([ -e "${F}/report.proof.html" ] && echo left || echo gone)" "0 ([], 2, '${F}/report.proof.png') PNG gone"
+t "proof: the pages side by side, as print breaks them" "$(python3 -c 'import json, sys; a = [json.loads(l) for l in open(sys.argv[1])][-1]; print([x for x in a if x.startswith("--window-size=")][0])' "${F}/chrome.jsonl")" "--window-size=1588,1123"
+python3 - "${F}/report.json" "${F}/bad.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+d["key_points"] = ["See C3 at https://example.org/x for this.[^7]", "One more point."]
+d["sections"][0]["paragraphs"] = ["This sentence goes on and on with many words that a reader with no background would have to read twice to follow it at all, even slowly, twice over."]
+d["sources"].append("A third note, https://example.org/c")
+d.pop("assessment")
+json.dump(d, open(sys.argv[2], "w"))
+PY
+vs pdf --article "${F}/bad.json" > /dev/null 2>&1
+set +e; vs pdf --proof "${F}/bad.json" > "${F}/proof.json" 2> /dev/null; rc=$?; set -e
+t "proof: each problem, with its place" "${rc} $(python3 -c 'import json, sys; print(" | ".join(p["where"] + ": " + p["problem"].split(":")[0] for p in json.load(open(sys.argv[1]))["problems"]))' "${F}/proof.json")" "1 verdict: missing | key points: 2 | key point 1: mark [^7] has no note | key point 1: a link in the text | key point 1: a claim or source id in the text | section \"Mercury\" paragraph 1: a sentence of 29 words (at most 25) | note 3: never cited"
+touch -t 203001010000 "${F}/bad.json"
+set +e; vs pdf --proof "${F}/bad.json" > "${F}/proof.json" 2> /dev/null; set -e
+t "proof: a PDF older than its JSON" "$(python3 -c 'import json, sys; print([p["problem"] for p in json.load(open(sys.argv[1]))["problems"] if p["where"] == "pdf"])' "${F}/proof.json")" "['older than its JSON: print it again (video pdf --article)']"
+set +e; out="$(vs pdf --proof "${F}/report.json" --article "${F}/report.json" 2>&1)"; rc=$?; set -e
+t "proof with --article: refused" "${rc} $(printf '%s\n' "${out}" | grep -c '^video: --proof checks a printed report on its own')" "3 1"
 set +e; out="$(vs pdf "$(basename "${A}")" --dir "${F}/an" --article "${F}/report.json" 2>&1)"; rc=$?; set -e
 t "article and a job: refused" "${rc} $(printf '%s\n' "${out}" | grep -c '^video: give a job id or --article, not both')" "3 1"
 unset VIDEO_CHROME

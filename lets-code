@@ -6466,11 +6466,16 @@ const TMP_DIRS = [...new Set(["/tmp", "/private/tmp", "/var/tmp", "/var/folders"
 /** True for a path in a temp directory: scratch files are not the project's source. */
 export const inTmp = (p: string): boolean => /^\$\{?TMPDIR\b/.test(p) || TMP_DIRS.some((t) => p === t || p.startsWith(t + "/") || p.startsWith(t + "\\"));
 
-const HOME = homedir().replace(/[\\/]+$/, "");
+const slashed = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+const HOME = slashed(homedir());
+// Windows: the home is C:\Users\x. A command may write it with either slash, and an unquoted or
+// double-quoted backslash is eaten by the shell reader, so the path is also compared without separators.
+const HOME_FLAT = /\\/.test(homedir()) ? HOME.replace(/\//g, "") : "";
 /** True for a search root that is the whole disk or the home directory itself (not a directory under it). */
 const wholeDisk = (p: string): boolean => {
-	const r = p.length > 1 ? p.replace(/\/+$/, "") : p;
-	return r === "" || r === "/" || r === "~" || r === "$HOME" || r === "${HOME}" || r === HOME;
+	const r = p.length > 1 ? slashed(p) : p;
+	if (r === "" || r === "/" || r === "~" || r === "$HOME" || r === "${HOME}" || r === HOME || /^[A-Za-z]:$/.test(r)) return true;
+	return HOME_FLAT !== "" && r.replace(/\//g, "") === HOME_FLAT;
 };
 /** True when a bash command runs find, grep -r or rg over the whole disk or the home directory. */
 export function diskScan(command: string): boolean {

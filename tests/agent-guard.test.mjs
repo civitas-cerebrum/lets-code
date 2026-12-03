@@ -693,6 +693,16 @@ for (const off of ["0", "off"]) {
 		check(`disk scan: allowed: ${c.replace(/\n/g, " ")}`, await tryCall(h, c), null);
 	check("disk scan: allowed with the call's own timeout", [await tryCall(h, "find / -name x", { timeout: 600 }), await tryCall(h, "grep -rn foo ~", { timeout: 30 })], [null, null]);
 	check("disk scan: logged", readFileSync(log, "utf8").split("\n").filter(Boolean).map((x) => JSON.parse(x)).filter((e) => e.event === "disk-scan-block").length, 11);
+	{
+		// a Windows home (C:\\Users\\x): written with either slash, quoted or not (the shell reader eats a bare backslash)
+		const keep = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+		const w = await load({ LETS_CODE_AGENT_GUARD_ON: "1", HOME: "C:\\Users\\x", USERPROFILE: "C:\\Users\\x" });
+		for (const c of ['find "C:\\Users\\x" -name x', "grep -R token C:\\Users\\x/", "find C:/Users/x -name x", "find C:/ -name x"])
+			check(`disk scan blocked (windows home): ${c}`, await tryCall(w, c), REASON);
+		for (const c of ["find C:/Users/x/work -name x", 'grep -r foo "C:\\Users\\x\\project"'])
+			check(`disk scan: allowed (windows home): ${c}`, await tryCall(w, c), null);
+		for (const [k, v] of Object.entries(keep)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+	}
 	// a blocked call leaves no trace in the other rules: it never ran
 	const b = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
 	await edit(b, "calc.py"); bash(b, "python3 test_t.py"); await result(b, "bash", "Ran 4 tests\n\nOK");

@@ -21916,7 +21916,7 @@ def read_samples(scan, job, plan, cfg, todo, prompt, clean):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(lambda smp: extract(video, smp["t"], scan.p(smp["file"]), opts, fps, scan.p("ffmpeg.log")), missing))
     scan.set(state="reading")
-    errors, done = [], [len(samples) - len(todo)]
+    errors, done, counted = [], [len(samples) - len(todo)], threading.Lock()   # the count and its write together: never a lower one last
 
     def read_one(smp):
         try:
@@ -21931,11 +21931,11 @@ def read_samples(scan, job, plan, cfg, todo, prompt, clean):
             write_json(scan.p("readings", smp["id"] + ".json"), rec)
         except Stop as e:
             errors.append(f"{smp['id']} at {clock(smp['t'])}: {e}"); return
-        with scan.lock:
-            done[0] += 1
-        scan.set(progress={"done": done[0], "total": len(samples)})
+        with counted:
+            done[0] += 1; n = done[0]
+            scan.set(progress={"done": n, "total": len(samples)})
         if scan.say:
-            scan.say(f"reading {done[0]}/{len(samples)}")
+            scan.say(f"reading {n}/{len(samples)}")
     with concurrent.futures.ThreadPoolExecutor(max_workers=opts["concurrency"]) as pool:
         list(pool.map(read_one, todo))
     if errors:

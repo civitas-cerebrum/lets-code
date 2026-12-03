@@ -1599,6 +1599,31 @@ all at once, at most three runs by default: each researcher run can take
 45 minutes, so the lead's timeout is two hours. A second round is only for
 claims whose rating turns on a contradiction.
 
+A video, however short, goes to the video expert. The first test of the
+method was a 101-second Short checked by hand in a session without the
+fact-checker: the transcript came from the platform's auto-captions and
+no video expert ran, so what the video showed on screen was never read.
+Captions are a shortcut that misses the picture and mishears numbers, so
+the lead may download a video's file but takes its claims only from the
+video expert's report; when that cannot run, the video's claims are
+reported as not checked. The report is written in the brief's
+language, English by default, with the claims quoted as made.
+
+By default it also ends as a PDF, opened on the desktop, for whoever
+reads the source rather than for the caller: an older reader with no
+background included. So that page is in plain words, short sentences, no
+claim or source ids, no links and no method in the text; the answer
+first (the verdict under the headline), then things to remember, a
+table "what was said, and what we found" with the finding in words a
+reader knows (correct, out of date, exaggerated, wrong, could not be
+checked) coloured by tone, and a paragraph only where a finding needs
+explaining. Every detail (the figures, who says so, the dates, the
+links) is a numbered footnote. It is not a second template: `video pdf
+--article FILE.json` prints any page in the article's shape, with a
+table and its notes, through the same layout, fit and print check, with
+no job and no model call; for such a report the type is never scaled
+below the template's, only up.
+
 It is not on Termux. Every routed expert's entry goes into the always-on
 line, which keeps its full form only under 1000 characters; on Termux it
 was 999 before this one, and past the budget every entry shrinks to its

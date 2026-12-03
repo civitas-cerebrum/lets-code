@@ -569,6 +569,34 @@ set +e; out="$(VIDEO_CHROME="${F}/no-such-chrome" pdf --again 2>&1)"; rc=$?; set
 t "pdf: no browser: said before any model call" "${rc} $(printf '%s\n' "${out}" | grep -c '^video: VIDEO_CHROME is not a program') $([ -s "${F}/requests.jsonl" ] && echo calls || echo none)" "3 1 none"
 set +e; out="$(pdf --out "${F}/no-dir/x.pdf" 2>&1)"; rc=$?; set -e
 t "pdf: --out in a folder that is not there: refused" "${rc} $(printf '%s\n' "${out}" | grep -c '^video: --out names a .pdf file in a folder that exists')" "3 1"
+# ---- `video pdf --article`: a page already written (a fact-check report) in the same template, no job, no model
+cat > "${F}/report.json" <<'JSON'
+{"lang": "tr", "kicker": "Fact check · Health", "title": "Is tuna as healthy as <they> say?", "dek": "Mostly yes, with one limit.",
+ "key_points": ["Tuna has protein.[^1]", "Eat it twice a week at most."],
+ "table": {"title": "What was said, and what we found", "columns": ["Finding", "What was said", "What is true"],
+           "rows": [{"cells": ["Correct", "High in protein", "About 25 g per 100 g.[^1]"], "tone": "good"},
+                    {"cells": ["Wrong", "Safe every day", "Limits apply.[^2]"], "tone": "bad"},
+                    {"cells": ["Could not be checked", "A cure", "No study found."], "tone": "loud"}]},
+ "sections": [{"heading": "Mercury", "paragraphs": ["Big fish hold more mercury.[^2]"]}],
+ "assessment": {"verdict": "Overall: Use with care (C)", "paragraphs": ["Eat it, not every day."]},
+ "footer": "Checked against independent sources.", "sources": ["Food table, 2024, https://example.org/a", "Health agency advice, 2025"],
+ "labels": {"key_points": "Things to remember", "assessment": "Our verdict", "sources": "Notes and sources"}}
+JSON
+cat > "${F}/opener.py" <<'PY'
+import os, sys
+open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "opened.txt"), "a").write(sys.argv[1] + "\n")
+PY
+rm -f "${F}/requests.jsonl" "${F}/opened.txt"
+set +e; VIDEO_OPEN="${F}/opener.py" vs pdf --article "${F}/report.json" --open > "${F}/pdf.out" 2> "${F}/pdf.err"; rc=$?; set -e
+RH="${F}/report.html"
+t "article: printed beside the JSON, opened, no model call" "${rc} $(cat "${F}/pdf.out") $(head -c 4 "${F}/report.pdf") $(cat "${F}/opened.txt") $([ -s "${F}/requests.jsonl" ] && echo calls || echo none)" "0 ${F}/report.pdf %PDF ${F}/report.pdf none"
+t "article: the claims table, its tones, the notes" "$(grep -o 'class="tone-[a-z]*"' "${RH}" | tr '\n' ' ') $(grep -c '<th>What was said</th>' "${RH}") $(grep -o '<li>' "${RH}" | wc -l | tr -d ' ') $(grep -c 'aria-label="Notes and sources"' "${RH}")" "class=\"tone-good\" class=\"tone-bad\" class=\"tone-none\"  1 4 1"
+t "article: the verdict first, under the headline" "$(grep -oE 'class="(meta|verdict|keypoints|tablewrap|footer|sources)"' "${RH}" | sed 's/class=//; s/"//g' | tr '\n' ' ')" "meta verdict keypoints tablewrap footer sources "
+t "article: footnote marks, escaped markup, its language" "$(grep -o '<sup class="fn">[0-9]</sup>' "${RH}" | wc -l | tr -d ' ') $(grep -c 'Is tuna as healthy as &lt;they&gt; say?' "${RH}") $(grep -c '<html lang="tr">' "${RH}")" "4 2 1"
+FAKE_OVER=0.5 vs pdf --article "${F}/report.json" > /dev/null 2> "${F}/pdf.err"
+t "article: for any reader the type is never scaled down" "$(grep -c 'zoom: 0\.' "${RH}" || true) $(grep -cE '^video: [0-9]+ pages?, scale 1(\.[0-9]+)?;' "${F}/pdf.err")" "0 1"
+set +e; out="$(vs pdf "$(basename "${A}")" --dir "${F}/an" --article "${F}/report.json" 2>&1)"; rc=$?; set -e
+t "article and a job: refused" "${rc} $(printf '%s\n' "${out}" | grep -c '^video: give a job id or --article, not both')" "3 1"
 unset VIDEO_CHROME
 # where a real Chrome, Chromium or Edge is installed: the same article printed for real
 if real="$(python3 - "${W}" <<'PY' 2>/dev/null

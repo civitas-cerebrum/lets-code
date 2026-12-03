@@ -1630,6 +1630,8 @@ It runs `video pdf --proof`, a mechanical check with no model:
 - no link or id appears in the text;
 - no sentence runs over 25 words.
 
+The theme is dark, always: the house layout's near-black page, with no theme option. The measure fails a page whose background is not dark.
+
 It then measures the page in Chrome as printed. It finds blocks that run
 past the margin, content that is cut off, boxes with no inner padding,
 and blocks that overlap. Only the outermost glitch is named. The first

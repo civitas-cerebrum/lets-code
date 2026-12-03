@@ -20,7 +20,7 @@ mkrepo "${work}/main" main
 echo dirty > "${work}/main/wip.txt"
 out="$(plan "${work}/main")"
 t "main + dirty file: mode" "${out%%|*}" on
-t "main + dirty file: branch prefix" "$(git -C "${work}/main" branch --show-current | cut -c1-3)" pi/
+t "main + dirty file: no branch at launch (made at the first write)" "$(git -C "${work}/main" branch --show-current)" main
 t "main + dirty file: file carried along" "$(cat "${work}/main/wip.txt")" dirty
 t "main + dirty file: main untouched" "$(git -C "${work}/main" rev-list --count main)" 1
 
@@ -35,8 +35,7 @@ echo other > "${work}/collide/wip.txt"
 git -C "${work}/collide" switch -q "${name}" && echo committed > "${work}/collide/wip.txt" && git -C "${work}/collide" add wip.txt && git -C "${work}/collide" -c user.name=t -c user.email=t@t commit -q -m c && git -C "${work}/collide" switch -q main
 echo dirty > "${work}/collide/wip.txt"    # conflicts with the existing pi branch's wip.txt
 out="$(plan "${work}/collide")"
-t "name collision + conflicting dirty file: mode" "${out%%|*}" on
-t "name collision: a fresh pi/* branch" "$(git -C "${work}/collide" branch --show-current | sed 's#^pi/[0-9]*-[0-9]*#pi/TS#')" "pi/TS-2"
+t "existing pi/* branch + conflicting dirty file: mode, no switch" "${out}|$(git -C "${work}/collide" branch --show-current)" "on|||main"
 t "name collision: dirty file kept" "$(cat "${work}/collide/wip.txt")" dirty
 
 mkrepo "${work}/merge" main
@@ -65,13 +64,13 @@ mkrepo "${work}/detached" main
 git -C "${work}/detached" checkout -q --detach
 echo dirty > "${work}/detached/wip.txt"
 out="$(plan "${work}/detached")"
-t "detached HEAD: fresh pi/* branch" "${out%%|*}|$(git -C "${work}/detached" branch --show-current | cut -c1-3)" "on|pi/"
+t "detached HEAD: on, still detached" "${out%%|*}|$(git -C "${work}/detached" branch --show-current)" "on|"
 t "detached HEAD: dirty file kept" "$(cat "${work}/detached/wip.txt")" dirty
 
 mkrepo "${work}/wtmain" main
 git -C "${work}/wtmain" worktree add -q -b feature "${work}/wt-feature" >/dev/null 2>&1
 out="$(plan "${work}/wt-feature")"
-t "linked worktree on feature: fresh pi/* branch" "${out%%|*}|$(git -C "${work}/wt-feature" branch --show-current | cut -c1-3)" "on|pi/"
+t "linked worktree on feature: on, branch untouched" "${out%%|*}|$(git -C "${work}/wt-feature" branch --show-current)" "on|feature"
 t "linked worktree: main repo still on main" "$(git -C "${work}/wtmain" branch --show-current)" main
 
 mkrepo "${work}/off2" main
@@ -86,7 +85,7 @@ out="$(GIT_GUARD="" plan "${work}/dflt")"
 t "default: off, branch untouched" "${out}|$(git -C "${work}/dflt" branch --show-current)" "off||off by default; /git-guard turns it on|main"
 printf '{"gitGuard": true}\n' > "${PI_AGENT_DIR}/lets-code-state.json"
 out="$(GIT_GUARD="" plan "${work}/dflt")"
-t "remembered on: on, a pi/* branch" "${out%%|*}|$(git -C "${work}/dflt" branch --show-current | cut -c1-3)" "on|pi/"
+t "remembered on: on, branch untouched" "${out}|$(git -C "${work}/dflt" branch --show-current)" "on|||main"
 mkrepo "${work}/dflt2" main
 out="$(GIT_GUARD=false plan "${work}/dflt2")"
 t "remembered on, GIT_GUARD=false: off" "${out}" "off||disabled"

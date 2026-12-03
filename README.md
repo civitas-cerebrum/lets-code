@@ -133,6 +133,7 @@ it, not a Claude Code clone. Where it stands:
 | 🔎 **Discovery** | First reachable endpoint wins. Model id and context window come from `/v1/models`. |
 | 🧠 **Thinking probe** | One tiny request with thinking forced on. Reasoning tokens in the reply mean pi gets a thinking model, with per-level budgets vLLM enforces. |
 | 👁 **Vision probe** | One tiny request with a red 64×64 image. "Red" in the reply means pi may send screenshots. Setup asks you if the probe can't tell. |
+| 🖼 **Images per request** | pi sends every image of the conversation with each request, and a server may cap them (vLLM's `--limit-mm-per-prompt`). One request with 32 tiny images reads the cap from the refusal; only the newest that many go to the model, each older one as a one-line note (the session keeps them all). A refusal later in the session sets the cap too. `LETS_CODE_MAX_IMAGES` pins it (0: no cap). |
 | 📏 **Overflow-proof** | The output cap is reserved in pi's compaction settings, so `input + max_tokens` can never exceed the server window. |
 | 🧯 **Memory guard** | A RAM watcher warns at 85 % use. The guard (off by default, `/memguard on`) kills a process the session started that is over 40 % of RAM while more than 80 % is used, and processes it left behind; the agent is told why. Nothing else on the machine is touched. |
 | 🔍 **Grounding guard** | pi looks facts up with its tools instead of guessing them (file contents, paths, names, versions, config, command output), invents nothing and says what it could not verify. An empty grep is not proof that something is missing, and an action the system "accepted" is checked against a control that must fail. Overwriting an existing file it has not read is blocked once: read first, or write again. |
@@ -559,11 +560,14 @@ sessions not started by lets-code. It defers to a machine-wide
 Small models make the mistakes a reviewer would catch: a wrong
 `reset --hard`, an edit that guts a file, a stray `rm`. So:
 
-- **Work happens on a `pi/*` branch.** At launch, a repo that is not on one
-  gets `pi/<timestamp>`; uncommitted changes come along. In the session, a
-  hook reads `.git/HEAD` before each edit, write and bash call. On any
-  other branch only inspection, `--continue`/`--abort` and a switch back
-  to a `pi/*` branch are allowed.
+- **Writes happen on a `pi/*` branch.** Launching switches nothing: a
+  session that only reads leaves the repo on its branch. A hook reads
+  `.git/HEAD` before each edit, write and bash call; the first one that
+  writes to a repo off a `pi/*` branch first switches it to a fresh
+  `pi/<timestamp>` (uncommitted changes come along). While a merge or
+  rebase is in progress (or with `LETS_CODE_GIT_GUARD_LAZY=0`) no branch
+  is made: only inspection, `--continue`/`--abort` and a switch to a
+  `pi/*` branch are allowed.
 - **Irreversible commands are refused on every branch:** force pushes,
   `branch -D`, `reset --hard`, `checkout <path>`, `clean -f`, `stash drop`,
   writes into `.git`, `rm` of the repo or `.git`, and their aliases and

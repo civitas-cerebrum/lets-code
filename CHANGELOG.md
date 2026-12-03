@@ -51,7 +51,12 @@ model on your own hardware:
   server (its transcript from a speech-to-text endpoint, `SPEECH_URL`; what
   is seen, read by the vision model; a summary with chapters and key
   points; its script, scene by scene, with the spoken lines placed by their
-  times; subtitles as .srt and .vtt; answers to a question), or a screen
+  times; subtitles as .srt and .vtt; answers to a question; `video pdf`, a
+  short news-style article on its subject as a PDF, in English unless
+  `--language` names another, that never mentions the video and reports
+  any figure the source does not state, laid out on dark A4 pages with the
+  margins on every page, blocks kept whole, at most three pages and no
+  mostly empty last page, fitted by type scale first), or a screen
   recording scanned (ffmpeg samples it, each distinct frame is read once):
   a timeline, a caption table, findings with timestamps and a verdict; jobs
   you submit and poll

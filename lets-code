@@ -217,7 +217,8 @@
 #                LETS_CODE_SESSIONS_AUTOTURN (1: an idle session starts a turn on a message)
 #                LETS_CODE_SESSION_TAG (true|false), LETS_CODE_METRICS (true|false), LETS_CODE_METRICS_LOG (<file>), LETS_CODE_AGENT_GUARD (true|false), LETS_CODE_GROUNDING (true|false), LETS_CODE_BASH_TIMEOUT (s, default 300, 0 = none),
 #                LETS_CODE_WRAP_TURNS (6, 0 = off), LETS_CODE_WRAP_MINUTES (5), LETS_CODE_FIRM_STOP (0|1), LETS_CODE_TEMPLATE_EFFORT (auto|neutral|off),
-#                LETS_CODE_LOOP_NUDGE (2), LETS_CODE_LOOP_STOP (2; 0 = off)
+#                LETS_CODE_LOOP_NUDGE (2), LETS_CODE_LOOP_STOP (2; 0 = off),
+#                LETS_CODE_AUTOPILOT_TURNS (30, 0 = off), LETS_CODE_DISK_SCAN (1|0)
 #                LETS_CODE_OPENROUTER_PROVIDER (pin upstream providers, comma-separated, no fallbacks)
 # Needs: bash >= 3.2 (stock macOS is fine), curl, python3, pi CLI
 # (auto-installed on request).
@@ -6123,7 +6124,14 @@ TS
 #     edits and 4 minutes before the next test run;
 #   * a call that keeps returning the same result with no file changed gets a
 #     note, then is blocked, then the run is stopped (LETS_CODE_LOOP_NUDGE,
-#     LETS_CODE_LOOP_STOP): a subagent alternated two greps 213 times.
+#     LETS_CODE_LOOP_STOP): a subagent alternated two greps 213 times;
+#   * 30 turns in a row of tool calls with no reasoning and no text get a note
+#     to state what is established and write the deliverable
+#     (LETS_CODE_AUTOPILOT_TURNS; 0 = off): sessions ran 500+ such turns and
+#     never wrote it;
+#   * find, grep -r or rg over /, ~ or the home directory is blocked unless the
+#     call sets its own timeout (LETS_CODE_DISK_SCAN=0: allowed): 10 of 18 such
+#     commands ran 135-2399 s.
 # Edits made through bash (heredocs, sed -i, scripts) count as edits: Inkling
 # changes files that way almost always (26 write, 17 edit, 5,987 bash calls).
 # LETS_CODE_AGENT_GUARD_LOG=<file> appends one JSON line per guard action.
@@ -6222,8 +6230,21 @@ pi_write_agentguard_extension() {
 //        is no longer in the context) and on a new prompt.
 //      - after 8 blocked calls within one prompt the run is aborted too: rotating
 //        between variants of a call resets "in a row" and dodged the abort.
+//  10. silent autopilot: LETS_CODE_AUTOPILOT_TURNS turns in a row (default 30; 0 or
+//      off disables it) that call tools with no thinking text and no visible text,
+//      at a thinking level other than off, get a note on that turn's last tool
+//      result: state in two lines what is established and what is left, then write
+//      the deliverable or finish. Repeated every 40 more such turns; a subagent is
+//      asked at its 3rd note to finish with its report. Base Inkling sessions ran
+//      506-568 bare turns out of 553-610 and never wrote the deliverable; healthy
+//      sessions never exceeded 23 bare turns in a row.
+//  11. whole-disk scans: a bash call that runs find, grep -r or rg with a search
+//      root of /, ~, $HOME or the home directory itself (not a directory under it)
+//      is blocked with a one-line reason, unless the call sets its own timeout
+//      (LETS_CODE_DISK_SCAN, on by default; 0 or off disables it). Of 18 such
+//      commands 10 ran 135-2399 s.
 // Per-task state (tests passing, the wrap-up, the caps of rules 2, 5 and 6, loop
-// counts) starts again with each prompt: it was per session, so a second task in
+// counts, the notes of rule 10) starts again with each prompt: it was per session, so a second task in
 // the same session ran with the first one's caps spent.
 // Apart from that prompt section, nothing is added unless a rule acts.
 // LETS_CODE_AGENT_GUARD_LOG=<file> appends one JSON line per guard action.
@@ -6252,6 +6273,14 @@ const LOOP_STOP = loopKnob(process.env.LETS_CODE_LOOP_STOP, 2);
 const LOOP_ABORT = 3;
 const LOOP_ABORT_TOTAL = 8;
 const LOOP_RECENT = 20;
+// silent autopilot (10): a note after AUTOPILOT_TURNS bare turns in a row, again every AUTOPILOT_AGAIN more;
+// a subagent's AUTOPILOT_FINISH-th note asks for its report
+const AUTOPILOT_TURNS = loopKnob(process.env.LETS_CODE_AUTOPILOT_TURNS, 30);
+const AUTOPILOT_AGAIN = 40;
+const AUTOPILOT_FINISH = 3;
+const SUBAGENT = Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0;
+// whole-disk scans (11) are blocked unless this is off
+const DISK_SCAN = !OFF_WORDS.includes((process.env.LETS_CODE_DISK_SCAN ?? "").trim().toLowerCase());
 const MAX_LENGTH_NUDGES = 3;
 const TEST_REMIND_EDITS = 3;
 const MAX_TEST_REMINDERS = 5;
@@ -6301,6 +6330,11 @@ const loopNote = (n: number) =>
 const loopBlock = (n: number) =>
 	`lets-code loop guard: this exact call already returned the same result ${n} times with no file changed; it is not run again. ` +
 	"Act on that result: change the code, run a different check, or finish with a summary. If you are waiting for something, wait in one call (sleep) or check another signal.";
+const DISK_SCAN_TEXT = "lets-code: searching the whole disk or home directory takes minutes; search the project or a named directory instead.";
+const autopilotNote = (n: number, finish: boolean) =>
+	`lets-code: you have run ${n} tool calls without stating your reasoning. ` +
+	(finish ? "Finish with your report now: state what you have established and what is left."
+		: "State in two lines what you have established and what is left, then write the deliverable or finish.");
 const LOOP_ABORT_TEXT = "lets-code loop guard: the model kept repeating calls that return the same result; the run is stopped.";
 const STOP_AFTER_TURNS = 6;
 const STOP_AFTER_MS = 4 * 60_000;
@@ -6659,6 +6693,10 @@ export default function (pi: ExtensionAPI) {
 	const blocked = new Set<string>();
 	let loopBlocks = 0;
 	let loopTotal = 0;
+	// silent autopilot (10): bare turns in a row, notes given since the prompt, and the note waiting for its tool result
+	let bare = 0;
+	let bareNotes = 0;
+	let bareNote: { id: string; text: string } | null = null;
 	const msg = (content: string) => ({ type: "custom_message" as const, customType: "lets-code-agent-guard", content, display: true });
 	const log = (event: string, detail: Record<string, unknown> = {}) => {
 		if (!LOG) return;
@@ -6680,6 +6718,8 @@ export default function (pi: ExtensionAPI) {
 		wrapTurn = -1;
 		lengthNudges = testReminders = verifyNudges = 0;
 		loopBlocks = loopTotal = 0;
+		bare = bareNotes = 0;
+		bareNote = null;
 	};
 	// typed or sent to this session (also while it is working); what an extension sends is not the person's prompt
 	pi.on("input", async (event: any) => {
@@ -6734,6 +6774,12 @@ export default function (pi: ExtensionAPI) {
 			}
 			return { block: true, reason: loopBlock(seen) };
 		}
+		// whole-disk scans (11): minutes of find or grep over / or the home directory; a call with its own timeout has said how long it may take
+		if (DISK_SCAN && event.toolName === "bash" && event.input?.timeout == null && diskScan(String(event.input?.command ?? ""))) {
+			blocked.add(id);
+			log("disk-scan-block", { command: String(event.input.command).slice(0, 200) });
+			return { block: true, reason: DISK_SCAN_TEXT };
+		}
 		loopSigs.set(id, sig);
 		d.toolCall(event.toolName, event.input);
 		if (BASH_TIMEOUT > 0 && event.toolName === "bash" && event.input && event.input.timeout == null) {
@@ -6746,8 +6792,13 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_result", async (event: any) => {
 		if (event.parentToolCallId) return undefined;
 		const id = String(event.toolCallId);
+		// silent autopilot (10): the note rides on the last tool result of the bare turn that earned it
+		const note = bareNote && bareNote.id === id ? bareNote.text : "";
+		if (note) bareNote = null;
+		const noted = (r: { content: any[] } | undefined) =>
+			note ? { content: [...(r ? r.content : Array.isArray(event.content) ? event.content : []), { type: "text", text: "\n" + note }] } : r;
 		// our own block coming back: not a result of the call, and nothing ran
-		if (blocked.delete(id)) return undefined;
+		if (blocked.delete(id)) return noted(undefined);
 		const text = textOf(event.content);
 		const command = event.toolName === "bash" && typeof event.input?.command === "string" ? (event.input.command as string) : undefined;
 		const ours = timedByUs.delete(id);
@@ -6772,11 +6823,30 @@ export default function (pi: ExtensionAPI) {
 				out = { content: [...base, { type: "text", text: "\n" + loopNote(count) }] };
 			}
 		}
-		return out;
+		return noted(out);
+	});
+
+	// silent autopilot (10): an assistant message is complete before its tools run, so a note can ride on their results
+	pi.on("message_end", async (event: any) => {
+		const m = event?.message ?? {};
+		if (AUTOPILOT_TURNS <= 0 || m.role !== "assistant") return undefined;
+		const content = Array.isArray(m.content) ? m.content : [];
+		const calls = content.filter((c: any) => c && c.type === "toolCall");
+		const said = content.some((c: any) => c && ((c.type === "text" && String(c.text ?? "").trim()) || (c.type === "thinking" && (String(c.thinking ?? "").trim() || c.redacted))));
+		// at off there is no reasoning to state: silence is what was asked for
+		if (!calls.length || said || pi.getThinkingLevel() === "off") { bare = 0; return undefined; }
+		bare++;
+		if (bare < AUTOPILOT_TURNS || (bare - AUTOPILOT_TURNS) % AUTOPILOT_AGAIN !== 0) return undefined;
+		bareNotes++;
+		const finish = SUBAGENT && bareNotes >= AUTOPILOT_FINISH;
+		log("autopilot-note", { bare, n: bareNotes, finish });
+		bareNote = { id: String(calls[calls.length - 1].id), text: autopilotNote(bare, finish) };
+		return undefined;
 	});
 
 	pi.on("turn_end", async (event: any) => {
 		d.turnEnd();
+		bareNote = null;   // its tool result never came (the call was dropped): the next due turn gets its own
 		const m = event.message ?? {};
 		const content = Array.isArray(m.content) ? m.content : [];
 		const madeToolCall = content.some((c: any) => c && c.type === "toolCall");

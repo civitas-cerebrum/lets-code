@@ -638,6 +638,16 @@ the wrap-up is advice, and the firm stop is opt-in.
   like, with no output redirected into a file). Images are compared by
   their data, a count lapses once the last identical result is more than
   20 results back, and a compaction or a new prompt clears the counts.
+- **Silent autopilot.** `LETS_CODE_AUTOPILOT_TURNS` turns in a row (30;
+  `0` or `off`: never) that call tools with no thinking and no text, at a
+  thinking level other than off, get a note on the last tool result: state
+  in two lines what is established and what is left, then write the
+  deliverable or finish. Repeated every 40 more such turns; a subagent is
+  asked at its 3rd note to finish with its report.
+- **Whole-disk scans.** A bash call that runs `find`, `grep -r` or `rg`
+  over `/`, `~`, `$HOME` or the home directory itself (not a directory
+  under it) is blocked with a one-line reason, unless the call sets its
+  own `timeout`. `LETS_CODE_DISK_SCAN=0` allows them.
 - **Wrap-up.** Once the model's own tests have passed for
   `LETS_CODE_WRAP_TURNS` turns (6) and 2 minutes, or `LETS_CODE_WRAP_MINUTES`
   minutes (5), it is advised once to finish with a summary if every

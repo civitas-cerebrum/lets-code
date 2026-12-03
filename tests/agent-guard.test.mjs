@@ -620,6 +620,93 @@ for (const off of ["0", "off"]) {
 	check("a new prompt: the test reminder cap starts again", /Run your tests now/.test((await turn(g))?.entries?.[0]?.content ?? ""), true);
 }
 
+// --- silent autopilot: turns in a row that call tools with no thinking and no text
+{
+	let ids = 0;
+	// one assistant turn with one bash call: message_end, the call, its result, turn_end; returns the note on the result
+	const bareTurn = async (h, parts = []) => {
+		const id = `a${ids++}`;
+		const message = { role: "assistant", stopReason: "toolUse", content: [...parts, { type: "toolCall", id, name: "bash", arguments: { command: `sed -n '${ids}p' f` } }] };
+		await h.emit("message_end", { message });
+		const input = { command: `sed -n '${ids}p' f`, timeout: 30 };
+		await h.handlers.tool_call({ type: "tool_call", toolName: "bash", toolCallId: id, input }, {});
+		const res = await h.handlers.tool_result({ type: "tool_result", toolName: "bash", toolCallId: id, input, content: [{ type: "text", text: `line ${ids}` }], isError: false }, {});
+		await h.emit("turn_end", { message, toolResults: [] });
+		return (res?.content ?? []).map((c) => c.text ?? "").join("");
+	};
+	const run = async (h, n, parts) => { const at = []; for (let i = 1; i <= n; i++) if (/without stating your reasoning/.test(await bareTurn(h, parts))) at.push(i); return at; };
+	{
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const notes = [];
+		for (let i = 1; i <= 111; i++) { const t = await bareTurn(h); if (t) notes.push([i, t]); }
+		check("autopilot: a note at 30 bare turns, again at 70 and 110", notes.map(([i]) => i), [30, 70, 110]);
+		check("autopilot: the note keeps the result and says what to do", notes[0][1], "line 30\nlets-code: you have run 30 tool calls without stating your reasoning. State in two lines what you have established and what is left, then write the deliverable or finish.");
+		check("autopilot: top session: the 3rd note is the same advice", /write the deliverable or finish/.test(notes[2][1]), true);
+	}
+	{
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		check("autopilot: 29 bare turns: nothing", await run(h, 29), []);
+		await bareTurn(h, [{ type: "text", text: "The config is read in load(); next the caller." }]);
+		check("autopilot: a turn with text starts the count over", await run(h, 30), [30]);
+		const g = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		check("autopilot: turns with thinking are not bare", await run(g, 45, [{ type: "thinking", thinking: "the caller passes None here" }]), []);
+		check("autopilot: empty thinking and whitespace text are", await run(g, 30, [{ type: "thinking", thinking: "" }, { type: "text", text: "\n" }]), [30]);
+		const o = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		o.pi.level = "off";
+		check("autopilot: thinking level off: no note", await run(o, 80), []);
+		const p = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		await run(p, 29);
+		await p.emit("input", { text: "next", source: "interactive" });
+		check("autopilot: a new prompt starts the count over", await run(p, 30), [30]);
+	}
+	for (const off of ["0", "off"]) {
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_AUTOPILOT_TURNS: off });
+		check(`autopilot: LETS_CODE_AUTOPILOT_TURNS=${off}: no note`, await run(h, 120), []);
+	}
+	{
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_AUTOPILOT_TURNS: "5" });
+		check("autopilot: the knob sets the first note, the repeat stays 40", await run(h, 46), [5, 45]);
+		const s = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_SUBAGENT_DEPTH: "1" });
+		const notes = [];
+		for (let i = 1; i <= 110; i++) { const t = await bareTurn(s); if (t) notes.push(t); }
+		check("autopilot: subagent: notes 1 and 2 advise, the 3rd asks for the report now", notes.map((t) => /Finish with your report now/.test(t)), [false, false, true]);
+		const log = join(work, "autopilot.log");
+		const l = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_AGENT_GUARD_LOG: log });
+		await run(l, 30);
+		check("autopilot: logged", readFileSync(log, "utf8").split("\n").filter(Boolean).map((x) => JSON.parse(x)).filter((e) => e.event === "autopilot-note").map((e) => [e.bare, e.n]), [[30, 1]]);
+	}
+}
+
+// --- whole-disk scans are blocked unless the call sets its own timeout
+{
+	const tryCall = async (h, command, input = {}) => {
+		const ev = { type: "tool_call", toolName: "bash", toolCallId: "d", input: { command, ...input } };
+		const r = await h.handlers.tool_call(ev, {});
+		return r?.block ? r.reason : null;
+	};
+	const REASON = "lets-code: searching the whole disk or home directory takes minutes; search the project or a named directory instead.";
+	const log = join(work, "scan.log");
+	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_AGENT_GUARD_LOG: log });
+	for (const c of ["find / -name x", "grep -rn foo ~", "find ~ -name '*.py' 2>/dev/null | head", "find $HOME -type f -name x", `find "${homedir()}" -name x`, `grep -R token ${homedir()}/`, "rg foo /", "rg -l foo ~/", "cd /w && sudo find / -name x", "grep -rIl --include='*.py' foo /", "find -L / -maxdepth 4 -name x"])
+		check(`disk scan blocked: ${c}`, await tryCall(h, c), REASON);
+	for (const c of ["find ./src", "find . -name x", "grep -r foo /Users/x/project", "grep -rn foo ~/project", `find ${homedir()}/work -name x`, "rg foo src", "grep foo ~/.bashrc", "ls /", "find /etc -name hosts", "grep -rn '/' src", "echo 'find / -name x'", "cat <<'EOF'\nfind / -name x\nEOF", "git grep -n foo"])
+		check(`disk scan: allowed: ${c.replace(/\n/g, " ")}`, await tryCall(h, c), null);
+	check("disk scan: allowed with the call's own timeout", [await tryCall(h, "find / -name x", { timeout: 600 }), await tryCall(h, "grep -rn foo ~", { timeout: 30 })], [null, null]);
+	check("disk scan: logged", readFileSync(log, "utf8").split("\n").filter(Boolean).map((x) => JSON.parse(x)).filter((e) => e.event === "disk-scan-block").length, 11);
+	// a blocked call leaves no trace in the other rules: it never ran
+	const b = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+	await edit(b, "calc.py"); bash(b, "python3 test_t.py"); await result(b, "bash", "Ran 4 tests\n\nOK");
+	const ev = { type: "tool_call", toolName: "bash", toolCallId: "blk", input: { command: "find / -name '*.py' > all.py" } };
+	const r = await b.handlers.tool_call(ev, {});
+	check("disk scan: the block's own result is not rewritten", await b.handlers.tool_result({ type: "tool_result", toolName: "bash", toolCallId: "blk", input: ev.input, content: [{ type: "text", text: r.reason }], isError: true }, {}), undefined);
+	check("disk scan: a blocked call is not an edit or a failed check", await b.emit("agent_before_settle", {}), undefined);
+	check("disk scan: no default timeout set on a blocked call", ev.input.timeout, undefined);
+	for (const off of ["0", "off"]) {
+		const o = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_DISK_SCAN: off });
+		check(`disk scan: LETS_CODE_DISK_SCAN=${off}: allowed`, [await tryCall(o, "find / -name x"), await tryCall(o, "grep -rn foo ~")], [null, null]);
+	}
+}
+
 rmSync(work, { recursive: true, force: true });
 console.log(`${n - fail}/${n} checks passed`);
 process.exit(fail ? 1 : 0);

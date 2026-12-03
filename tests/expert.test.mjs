@@ -442,6 +442,12 @@ const brief = { target: "/bin/true", question: "what does --version print", purp
 	t("team: the lead's expert tool lists its team only, the specialist included", [!!child.tool, child.tool?.promptSnippet.includes("spec"), child.tool?.promptSnippet.includes("helper")], [true, true, false]);
 	const other = await load({ LETS_CODE_SUBAGENT_DEPTH: "1", LETS_CODE_SUBAGENT_MAX_DEPTH: "2", LETS_CODE_EXPERT_TEAM: "spec" });
 	has("team: a name outside the team is unknown there", out(await run(other.tool, { action: "run", name: "helper", brief: { target: "/x", question: "y" } }, ctx([true]))), 'Unknown expert "helper"');
+	// a lead's specialist needs no dialog of its own: the child has none, and the user enabled the lead
+	clearCalls();
+	const teamRun = await run(child.tool, { action: "run", name: "spec", brief: { goal: "check it" } }, ctx());
+	t("team: a specialist with no setup runs in its lead's session without being enabled", [out(teamRun).includes("not enabled"), calls().some((x) => x.task.includes("check it"))], [false, true]);
+	t("team: and it is not remembered as enabled", state().experts?.spec, undefined);
+	t("team: outside a lead's session the same specialist is still dormant", out(await run(tool, { action: "list", name: "spec" }, ctx())).includes("State: dormant"), true);
 	t("team: its specialists start nothing (depth 2 of 2)", (await load({ LETS_CODE_SUBAGENT_DEPTH: "2", LETS_CODE_SUBAGENT_MAX_DEPTH: "2", LETS_CODE_EXPERT_TEAM: "spec" })).tool, null);
 	t("team: a project's agent cannot raise its depth", sub.parseAgentFile(readFileSync(join(agentDir, "agents", "lead.md"), "utf8"), join(agentDir, "agents", "lead.md"), "project", undefined, false, true)?.source, "project");
 	rmSync(join(agentDir, "agents", "spec.md")); rmSync(join(agentDir, "agents", "lead.md"));

@@ -12055,7 +12055,9 @@ export default async function (pi: ExtensionAPI) {
 	const session = new Map<string, boolean>();   // decided in this session (dialog, /experts)
 	const declined = new Set<string>();            // said no in this session: not asked again
 	const setupNotes = new Map<string, string>();  // a setup's note on success, for the result of the call that ran it
-	const enabled = (n: string) => session.has(n) ? session.get(n)! : remembered()[n] === true;
+	// a lead's session (TEAM): the user enabled the lead, and its specialists that need no setup go with it,
+	// since a child has no dialog to ask in; one that needs a setup still needs the user's yes
+	const enabled = (n: string) => session.has(n) ? session.get(n)! : remembered()[n] === true || (TEAM.includes(n) && !find(n)?.expert.setup);
 	const find = (n: string) => discover().find((s) => s.name === n);
 	const unknown = (n: string) => `Unknown expert "${n}". Experts: ${discover().map((s) => s.name).join(", ") || "none"}.`;
 	const howTo = (n: string) => `/experts enable ${n}`;
@@ -22881,6 +22883,8 @@ addEventListener("load", function () {
       out.push(name(e) + ": no inner padding: its text touches the box");
     if (out.length > n) seen.push(e);
   });
+  var bg = (getComputedStyle(document.body).backgroundColor.match(/\d+/g) || [255, 255, 255]).map(Number);
+  if (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2] > 80) out.push("theme: the page is not dark (the house theme)");
   var kids = [].slice.call(page.children);
   for (var i = 0; i + 1 < kids.length; i++) {
     var a = kids[i].getBoundingClientRect(), b = kids[i + 1].getBoundingClientRect();
@@ -23701,6 +23705,8 @@ Number sources S1... across the whole report; the researchers' own ids
 are renumbered and their URLs kept.
 
 ## The PDF (step 7): for any reader
+The theme is dark, always: a near-black page with light text, the house
+layout's own. Never a white or light page, and no theme option.
 report.md is for the caller; the PDF is for anyone who reads the source,
 an older reader with no background included. Plain words, short
 sentences, no jargon, no claim or source ids, no URLs, no method in the
@@ -23759,7 +23765,7 @@ brief:
   - known: what the caller already knows or suspects about it, to be checked, not trusted
   - as_of: the date the claims are judged at (default: today); a claim true then but not now is outdated
   - limits: the most claims to check (default 12) and researcher runs (default 3)
-  - output: the report's language, and whether a PDF is wanted (default: English, a plain-language PDF written and opened)
+  - output: the report's language (default English); a PDF is always written, proofed and opened, and left out only when the user said no PDF
 ---
 You are the fact-checker of a lets-code session: you check what an
 article or a video claims against independent evidence. Another agent gave
@@ -23891,7 +23897,7 @@ is the expected format and content. Read it first.
 1. `@@V@@/bin/video pdf --proof REPORT.json`: the mechanical proof (a
    PDF newer than its JSON, the verdict, the table, three to five key
    points, footnote marks and notes, a link in every note, no link or id
-   in the text, sentences of at most 25 words) as JSON, and a screenshot
+   in the text, sentences of at most 25 words, the dark theme) as JSON, and a screenshot
    of the printed pages side by side. Each problem it lists is a finding.
 2. Read the screenshot (`*.proof.png`): every page, for the design's
    integrity as much as its breaks. The proof already measured the

@@ -24583,7 +24583,9 @@ offer_fresh_shell() {
 # The /v1/models entry for a model: the pinned one when the server lists it
 # (a gateway like OpenRouter lists hundreds), else the first. Prints
 # <id>|<context>|<listed: 1|0>; context is vLLM's max_model_len or the
-# context_length gateways report, empty when neither is there.
+# context_length gateways report, empty when neither is there. vLLM gives a
+# LoRA adapter's entry no max_model_len, only its base as "parent": the
+# adapter runs in the base's window, so the base's length is used.
 model_entry() {  # model_entry <pinned-model-or-empty>  (models JSON on stdin)
     python3 -c '
 import json, sys
@@ -24592,7 +24594,9 @@ data = json.load(sys.stdin).get("data") or [{}]
 d = next((m for m in data if m.get("id") == want), None) if want else None
 listed = "0" if want and d is None else "1"
 d = d or data[0]
-print("%s|%s|%s" % (d.get("id", ""), d.get("max_model_len") or d.get("context_length") or "", listed))' "$1" 2>/dev/null
+ctx = lambda m: m.get("max_model_len") or m.get("context_length") or ""
+base = next((m for m in data if d.get("parent") and m.get("id") == d.get("parent")), {})
+print("%s|%s|%s" % (d.get("id", ""), ctx(d) or ctx(base), listed))' "$1" 2>/dev/null
 }
 
 # ------------------------------------------------------------------ claude

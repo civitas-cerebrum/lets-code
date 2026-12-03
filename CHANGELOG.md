@@ -65,7 +65,11 @@ model on your own hardware:
   web, the `video` expert for what is said and shown), and rated with
   their sources (accurate, mostly accurate, outdated, misleading,
   overstated, false, unverifiable; opinions labelled), with an A to F
-  verdict; not on Termux, whose always-on expert line is full
+  verdict; a video always goes to the video expert (never captions); by
+  default a plain-language PDF for any reader (the verdict first, a
+  "what was said, and what we found" table, details in footnotes), printed
+  with `video pdf --article` and opened; not on Termux, whose always-on
+  expert line is full
 - the software factory: a ticket through plan, build, two reviews, tests,
   a judge and the suite in its own worktree, with checkpoints
 - the Claude backend: Claude models on a Claude subscription through a

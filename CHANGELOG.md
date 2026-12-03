@@ -60,6 +60,12 @@ model on your own hardware:
   recording scanned (ffmpeg samples it, each distinct frame is read once):
   a timeline, a caption table, findings with timestamps and a verdict; jobs
   you submit and poll
+- the `fact-checker` expert: an article's or a video's claims listed with
+  their quotes and places, checked by its team (the `researcher` on the
+  web, the `video` expert for what is said and shown), and rated with
+  their sources (accurate, mostly accurate, outdated, misleading,
+  overstated, false, unverifiable; opinions labelled), with an A to F
+  verdict; not on Termux, whose always-on expert line is full
 - the software factory: a ticket through plan, build, two reviews, tests,
   a judge and the suite in its own worktree, with checkpoints
 - the Claude backend: Claude models on a Claude subscription through a

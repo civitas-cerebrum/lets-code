@@ -744,6 +744,16 @@ xhigh_room = int(os.environ.get("LC_XHIGH_ROOM") or 8192)
 # output cap for xhigh requests alone when the model's cap is too small (unpinned caps only)
 xhigh_cap = int(os.environ.get("LC_XHIGH_CAP") or 0)
 
+def xhigh_request_cap():
+    # the output cap xhigh requests carry on their own (samplingParamsByThinkingLevel),
+    # or 0 when xhigh uses the model's cap: a thinking model off OpenRouter whose cap
+    # leaves no answer room after xhigh's budget, while xhigh's own cap does
+    if reasoning != "true" or "openrouter.ai" in base:
+        return 0
+    if cap - xhigh_budget < xhigh_room and xhigh_cap - xhigh_budget >= xhigh_room:
+        return xhigh_cap
+    return 0
+
 def upsert(path, mutate):
     doc = {}
     if os.path.exists(path):
@@ -903,7 +913,7 @@ def to_models(doc):
         # the other levels keep theirs. max stays unmapped and so clamps to
         # xhigh when it is on.
         xhigh_params = {"thinking_token_budget": xhigh_budget}
-        if cap - xhigh_budget < xhigh_room and xhigh_cap - xhigh_budget >= xhigh_room:
+        if xhigh_request_cap():
             # pi sends one of the two fields (detected per server); both
             # carry the same value, so whichever the server reads agrees
             xhigh_params.update({"max_tokens": xhigh_cap, "max_completion_tokens": xhigh_cap})
@@ -952,8 +962,12 @@ def to_settings(doc):
     # the room pi keeps free: the reply budget, plus a margin for its own
     # estimate of the context (characters / 4) running below what the server
     # counts (code tokenizes nearer 3): at a 32k window, without it, a
-    # session filled its context and never compacted
-    overrides[provider + "/" + model] = {"reserveTokens": cap + min(ctx // 6, 16384)}
+    # session filled its context and never compacted. The reply budget is the
+    # largest a request may ask for: xhigh's own cap when it has one, or a
+    # session at xhigh crosses the window by exactly that difference (seen:
+    # 212,993 + 49,152 against a 262,144 window, reserve 49,152, and the
+    # compaction request itself refused for the same reason)
+    overrides[provider + "/" + model] = {"reserveTokens": max(cap, xhigh_request_cap()) + min(ctx // 6, 16384)}
     compaction["modelOverrides"] = overrides
     compaction["enabled"] = True  # auto-compaction explicit, not pi's implicit default
     doc["compaction"] = compaction
@@ -1026,7 +1040,7 @@ PY
 # feature off now stays inert, as each still checks its own switch. A
 # "lets-code" directory the user made (an extension there not written by
 # lets-code) is left alone and lets-code-ext is used instead.
-LC_EXT_FEATURES="agent-guard backend claude-code core-memory disposable-thinking footer git-guard grounding mandate memory-guard sandbox session-tag experts subagents thinking"
+LC_EXT_FEATURES="agent-guard backend claude-code core-memory disposable-thinking footer git-guard grounding mandate memory-guard sandbox session-tag experts subagents thinking compaction-fit"
 LC_EXT_ROOT=""
 LC_ACTIVE=""    # the features whose module this launch wrote, i.e. the ones on
 lc_written() {  # lc_written <file>: true when lets-code wrote <file>
@@ -1315,7 +1329,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // pi's load order when they were separate extensions (alphabetical)
-export const FEATURES = ["agent-guard", "backend", "claude", "claude-code", "core-memory", "disposable-thinking", "footer", "git-guard", "grounding", "mandate", "memory-guard", "sandbox", "session-tag", "sessions", "experts", "factory", "subagents", "thinking"];
+export const FEATURES = ["agent-guard", "backend", "claude", "claude-code", "core-memory", "disposable-thinking", "footer", "git-guard", "grounding", "mandate", "memory-guard", "sandbox", "session-tag", "sessions", "experts", "factory", "subagents", "thinking", "compaction-fit"];
 
 export function moduleFile(dir: string, name: string): string | undefined {
 	return [join(dir, `${name}.ts`), join(dir, name, "index.ts")].find((f) => existsSync(f));
@@ -5829,6 +5843,139 @@ export default function (pi: ExtensionAPI) {
 TS
     lc_ts_platform >> "${tmp}"
     chmod 644 "${tmp}"
+    if cmp -s "${tmp}" "${f}"; then rm -f "${tmp}"; else mv "${tmp}" "${f}"; fi
+}
+
+# The pi extension that keeps compaction inside the window. pi summarizes the
+# whole conversation before the kept turns in one request and never sizes it:
+# near a full window the request (that conversation plus the summary's output
+# budget) is larger than the window, the server refuses it, and compaction
+# fails again on every turn until the session overflows (seen at 96% of a
+# 262k window: "you requested 14181 output tokens and your prompt contains at
+# least 247964 input tokens"). Written on every launch; inert with
+# LETS_CODE_COMPACTION_FIT=0. Rewritten when its content changes.
+pi_write_compaction_fit_extension() {
+    local dir f tmp
+    lc_ext_module compaction-fit; dir="${LC_MOD_DIR}"; f="${LC_MOD_FILE}"
+    tmp="$(mktemp "${dir}/.compaction-fit.XXXXXX")"
+    cat > "${tmp}" <<'TS'
+// Written by lets-code (compaction fit); regenerated on launch, edits are overwritten.
+// pi summarizes everything before the turns it keeps in ONE request and never
+// sizes it. Near a full window that request (the conversation, pi's prompt and
+// the summary's output budget) is larger than the window: the server refuses
+// it, compaction fails, and it fails again every turn until the session
+// overflows. Here, when the conversation to summarize does not fit one request
+// (counted at 3 characters a token, as code and JSON run, not pi's 4), it is
+// summarized in parts that each fit, oldest first, each part updating the
+// summary of the parts before it (pi's own update prompt). The last part goes
+// through pi's own compact(), so the turn split and the file lists stay pi's.
+// When the server still refuses a part, the parts are halved, up to 3 times.
+// A conversation that fits is left to pi. LETS_CODE_COMPACTION_FIT=0: off.
+// Runs after every other lets-code module, so a cancel from them stands.
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+
+export interface Deps {
+	compact: (...a: any[]) => Promise<any>;
+	generateSummary: (...a: any[]) => Promise<string>;
+	convertToLlm: (m: any[]) => any[];
+	serializeConversation: (m: any[]) => string;
+}
+export const CHARS_PER_TOKEN = 3;
+const OVERHEAD_TOKENS = 4096;   // pi's summary prompt and system prompt, with room to spare
+
+/** The server refused the request for its size. */
+export const isTooLong = (e: unknown): boolean =>
+	/maximum context length|context length|context window|too many tokens|prompt is too long|context_length_exceeded|reduce the length/i.test(String((e as any)?.message ?? e));
+
+/** The output cap the thinking level's samplingParams send, 0 when none. pi merges them into
+ *  every request after its own max_tokens, the summary's too, so they win: lets-code gives
+ *  xhigh its own (49152 at a 262k window), and sizing by pi's cap alone (32768) left a
+ *  212,993-token conversation to pi's one request, 1 token over the window. max clamps to xhigh. */
+export function levelCap(model: any, level?: string): number {
+	const p = model?.samplingParamsByThinkingLevel ?? {};
+	const q = p[level ?? ""] ?? (level === "max" ? p.xhigh : undefined) ?? {};
+	return Math.max(Number(q.max_tokens) || 0, Number(q.max_completion_tokens) || 0);
+}
+
+/** Characters one part may hold: the window less the summary's output budget, pi's prompt and the summary carried in. */
+export function partBudget(window: number, maxOut: number, carriedChars: number, scale = 1): number {
+	return Math.floor(((window - maxOut - OVERHEAD_TOKENS) * CHARS_PER_TOKEN - carriedChars) * scale);
+}
+
+/** Consecutive parts of at most `budget` characters each; a message larger than that is a part on its own. */
+export function split<T>(msgs: T[], size: (m: T) => number, budget: number): T[][] {
+	const parts: T[][] = []; let cur: T[] = []; let n = 0;
+	for (const m of msgs) {
+		const s = size(m);
+		if (cur.length && n + s > budget) { parts.push(cur); cur = []; n = 0; }
+		cur.push(m); n += s;
+	}
+	if (cur.length) parts.push(cur);
+	return parts;
+}
+
+/** A copy of a message whose every string is at most `max` characters: head and tail kept, the middle named as cut. Image data is kept. */
+export function clip<T>(m: T, max: number): T {
+	const cut = (s: string) => s.length <= max ? s
+		: `${s.slice(0, Math.floor(max * 0.7))}\n[... ${s.length - max} characters cut for the summary ...]\n${s.slice(s.length - Math.floor(max * 0.3))}`;
+	const walk = (v: any): any => typeof v === "string" ? cut(v) : Array.isArray(v) ? v.map(walk)
+		: v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "data" ? x : walk(x)])) : v;
+	return walk(m);
+}
+
+export interface FitOptions { customInstructions?: string; signal?: AbortSignal; thinkingLevel?: string; notify?: (m: string) => void }
+
+/** pi's CompactionResult for a conversation too large for one summary request; undefined when it fits (pi summarizes it). */
+export async function fitCompaction(prep: any, model: any, auth: { apiKey?: string; headers?: Record<string, string>; env?: Record<string, string> }, deps: Deps, o: FitOptions = {}): Promise<any> {
+	const window = Number(model?.contextWindow) || 0;
+	const msgs: any[] = prep?.messagesToSummarize ?? [];
+	if (!window || !msgs.length) return undefined;
+	const reserve = Number(prep.settings?.reserveTokens) || 16384;
+	const maxOut = Math.max(Math.min(Math.floor(0.8 * reserve), model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY), levelCap(model, o.thinkingLevel));
+	const size = (m: any) => deps.serializeConversation(deps.convertToLlm([m])).length + 2;
+	const carriedIn = String(prep.previousSummary ?? "").length;
+	if (msgs.reduce((a, m) => a + size(m), 0) <= partBudget(window, maxOut, carriedIn)) return undefined;
+	// a part after the first carries the summary so far, which grows up to the output budget
+	const carried = Math.max(carriedIn, maxOut * CHARS_PER_TOKEN);
+	for (let attempt = 0; ; attempt++) {
+		const budget = partBudget(window, maxOut, carried, 1 / 2 ** attempt);
+		if (budget < 4096) throw new Error(`compaction fit: a ${window}-token window with a ${maxOut}-token summary budget leaves no room to summarize`);
+		const parts = split(msgs.map((m) => size(m) > budget ? clip(m, Math.floor(budget / 2)) : m), size, budget);
+		try {
+			o.notify?.(`compacting in ${parts.length} part${parts.length === 1 ? "" : "s"}: the conversation is larger than one summary request`);
+			let summary: string | undefined = prep.previousSummary;
+			for (const p of parts.slice(0, -1))
+				summary = await deps.generateSummary(p, model, reserve, auth.apiKey, auth.headers, o.signal, o.customInstructions, summary, o.thinkingLevel, undefined, auth.env);
+			return await deps.compact({ ...prep, messagesToSummarize: parts[parts.length - 1], previousSummary: summary }, model, auth.apiKey, auth.headers, o.customInstructions, o.signal, o.thinkingLevel, undefined, auth.env);
+		} catch (e) {
+			if (!isTooLong(e) || attempt >= 3 || o.signal?.aborted) throw e;
+		}
+	}
+}
+
+let deps: Deps | undefined;
+/** Tests hand in pi's functions; in pi they come from pi itself. */
+export function setDeps(d: Deps | undefined): void { deps = d; }
+
+export default function (pi: ExtensionAPI) {
+	if (process.env.LETS_CODE_COMPACTION_FIT === "0") return;
+	pi.on("session_before_compact", async (event: any, ctx: ExtensionContext) => {
+		const model: any = (ctx as any).model;
+		if (!event?.preparation || !model) return undefined;
+		deps ??= (await import("@earendil-works/pi-coding-agent")) as unknown as Deps;
+		const auth: any = await (ctx as any).modelRegistry?.getApiKeyAndHeaders?.(model);
+		if (!auth?.ok) return undefined;   // pi resolves it its own way
+		const requestModel = auth.baseUrl ? { ...model, baseUrl: auth.baseUrl } : model;
+		const notify = (m: string) => { try { if ((ctx as any).hasUI) (ctx as any).ui.notify(m, "info"); } catch { /* no UI */ } };
+		let thinkingLevel: string | undefined;
+		try { thinkingLevel = (pi as any).getThinkingLevel?.(); } catch { /* pi's runtime not up: the model's default */ }
+		const compaction = await fitCompaction(event.preparation, requestModel, auth, deps, {
+			customInstructions: event.customInstructions, signal: event.signal, thinkingLevel, notify,
+		});
+		return compaction ? { compaction } : undefined;
+	});
+}
+TS
     if cmp -s "${tmp}" "${f}"; then rm -f "${tmp}"; else mv "${tmp}" "${f}"; fi
 }
 
@@ -24736,6 +24883,8 @@ if lc_written "${LC_EXT_ROOT}/thinking.ts"; then rm -f "${LC_EXT_ROOT}/thinking.
 disposable_thinking_plan
 if [ -n "${DISPOSABLE_THINKING}" ]; then LETS_CODE_DISPOSABLE_THINKING_PIN="${DISPOSABLE_THINKING}"; export LETS_CODE_DISPOSABLE_THINKING_PIN; else unset LETS_CODE_DISPOSABLE_THINKING_PIN; fi
 pi_write_disposable_thinking_extension
+# compaction fit: summaries that fit the window (inert with LETS_CODE_COMPACTION_FIT=0)
+pi_write_compaction_fit_extension
 DT_DESC=""; [ "${DT_MODE}" = on ] || DT_DESC=" (all of it sent back each turn)"
 
 # grounding guard: look facts up instead of guessing; read before overwrite

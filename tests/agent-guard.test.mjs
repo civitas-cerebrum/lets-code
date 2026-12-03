@@ -29,7 +29,7 @@ function check(name, got, want) {
 // Each load gets its own copy so module-level env reads see that load's env.
 let loads = 0;
 async function load(env) {
-	for (const k of ["LETS_CODE_AGENT_GUARD_ON", "LETS_CODE_BASH_TIMEOUT", "LETS_CODE_WRAP_TURNS", "LETS_CODE_WRAP_MINUTES", "LETS_CODE_AGENT_GUARD_LOG", "LETS_CODE_FIRM_STOP", "LETS_CODE_LOOP_NUDGE", "LETS_CODE_LOOP_STOP", "LETS_CODE_SUBAGENT_DEPTH"]) delete process.env[k];
+	for (const k of ["LETS_CODE_AGENT_GUARD_ON", "LETS_CODE_BASH_TIMEOUT", "LETS_CODE_WRAP_TURNS", "LETS_CODE_WRAP_MINUTES", "LETS_CODE_AGENT_GUARD_LOG", "LETS_CODE_FIRM_STOP", "LETS_CODE_LOOP_NUDGE", "LETS_CODE_LOOP_STOP", "LETS_CODE_AUTOPILOT_TURNS", "LETS_CODE_DISK_SCAN", "LETS_CODE_SUBAGENT_DEPTH"]) delete process.env[k];
 	Object.assign(process.env, env);
 	const f = join(work, `agentguard-${loads++}.ts`);
 	writeFileSync(f, src);
@@ -336,7 +336,7 @@ for (const off of ["0", "off"]) {
 }
 
 
-// --- loops (rule 16): the same call returning the same result acts at every level
+// --- loops (rule 9): the same call returning the same result acts at every level
 {
 	let ids = 0;
 	const loopCtx = () => { const c = { aborted: 0, said: [], hasUI: true, ui: { notify: (m) => c.said.push(m) }, abort() { c.aborted++; } }; return c; };
@@ -408,6 +408,216 @@ for (const off of ["0", "off"]) {
 		const s2 = []; for (let i = 0; i < 4; i++) s2.push(await step(h2, loopCtx(), A, "same"));
 		check("loop: thresholds from the environment", s2.map((r) => [r.note, r.blocked]), [[false, false], [true, false], [true, false], [false, true]]);
 	}
+}
+
+// --- 2026-12 log review (227 Inkling sessions): bash is how files change; images; decay; per-prompt state
+{
+	let ids = 0;
+	const mkCtx = () => { const c = { aborted: 0, said: [], hasUI: true, ui: { notify: (m) => c.said.push(m) }, abort() { c.aborted++; } }; return c; };
+	const noted = (res) => (res?.content ?? []).map((c) => c.text ?? "").join("").includes("returned the same result");
+	// one call of any tool and its result (content: a string or content parts); returns { blocked, note }
+	const call = async (h, ctx, toolName, input, content, isError = false) => {
+		const id = `b${ids++}`;
+		const ev = { type: "tool_call", toolName, toolCallId: id, input: { ...input } };
+		const r = await h.handlers.tool_call(ev, ctx);
+		const parts = (c) => (typeof c === "string" ? [{ type: "text", text: c }] : c);
+		if (r?.block) { await h.handlers.tool_result({ type: "tool_result", toolName, toolCallId: id, input: ev.input, content: parts(r.reason), isError: true }, ctx); return { blocked: true, note: false, reason: r.reason }; }
+		const res = await h.handlers.tool_result({ type: "tool_result", toolName, toolCallId: id, input: ev.input, content: parts(content), isError }, ctx);
+		return { blocked: false, note: noted(res), res };
+	};
+	const sh = (h, ctx, command, out, isError = false) => call(h, ctx, "bash", { command, timeout: 30 }, out, isError);
+	const A = "grep -c DONE .oracle/lead-build-7.log", B = "cat .oracle/lead-build-7.log | tail -3";
+	const flags = (rs) => rs.map((r) => [r.note, r.blocked]);
+	{
+		// a bash call that may write a file is a file change: the count starts over
+		for (const w of ["sed -i 's/a/b/' src/x.py", "cat > src/x.py <<'EOF'\nprint(1)\nEOF", "python3 fix.py", "echo done >> build.log", "mv a.py b.py", "git checkout -- src/x.py"]) {
+			const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+			const ctx = mkCtx();
+			const a = [await sh(h, ctx, A, "0"), await sh(h, ctx, A, "0")];
+			await sh(h, ctx, w, "");
+			a.push(await sh(h, ctx, A, "0"));
+			check(`loop: a bash write in between starts the count over (${w.split(" ")[0]} ${w.split(" ")[1]})`, flags(a), [[false, false], [true, false], [false, false]]);
+		}
+		// read-only bash calls in between change nothing: the 3rd try is still blocked
+		for (const r of [B, "ls -la src", "sed -n '1,20p' src/x.py", "git status", "git log --oneline | head -5", "find . -name '*.py' 2>/dev/null | wc -l", "cd src && grep -rn foo . >/dev/null 2>&1; echo $?"]) {
+			const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+			const ctx = mkCtx();
+			const a = [await sh(h, ctx, A, "0"), await sh(h, ctx, A, "0")];
+			await sh(h, ctx, r, "x");
+			a.push(await sh(h, ctx, A, "0"));
+			check(`loop: a read-only bash call in between does not (${r.split(" ").slice(0, 2).join(" ")})`, flags(a), [[false, false], [true, false], [false, true]]);
+		}
+		// a writing command's own run does not hide its own loop
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const ctx = mkCtx();
+		const a = []; for (let i = 0; i < 3; i++) a.push(await sh(h, ctx, "npm run build > build.log 2>&1; tail -1 build.log", "error TS2304"));
+		check("loop: a command that writes still loops on its own", flags(a), [[false, false], [true, false], [false, true]]);
+	}
+	{
+		const { mod } = await load({});
+		const ro = (c) => mod.bashWrites(c) === null;
+		for (const c of ["grep -n foo a.txt", "rg foo src", "cat a | head -3", "ls", "sed -n 5p f", "tail -f x", "wc -l f", "find . -type f", "git diff HEAD~1", "git show HEAD:f", "git branch -a", "echo hi", "pwd", "stat f", "file f", "which node", "cat f 2>/dev/null", "grep 'a > b' f", "echo x >/dev/null"])
+			check(`bashWrites: read-only: ${c}`, ro(c), true);
+		for (const c of ["echo x > f", "echo x >> f", "sed -i s/a/b/ f", "tee f", "mv a b", "cp a b", "rm f", "python3 x.py", "node x.js", "cat <<EOF > f\nx\nEOF", "find . -name x -delete", "find . -exec rm {} +", "git branch new", "git stash", "git diff --output=p", "ls $(cat f)", "X=1 ls", "make", "cmd &> f", "awk '{print > \"f\"}' g"])
+			check(`bashWrites: may write: ${c.replace(/\n/g, " ")}`, ro(c), false);
+		check("bashWrites: names what a redirect, sed -i and cp write", mod.bashWrites("sed -i '' 's/a/b/' src/a.py && cp src/a.py src/b.py; echo x > 'c d.py'").paths, ["src/a.py", "src/b.py", "c d.py"]);
+		check("bashWrites: names what a script opens for writing", mod.bashWrites("python3 - <<'EOF'\ns = open('calc.py').read()\nopen('calc.py', 'w').write(s)\nEOF").inner, ["calc.py"]);
+	}
+	{
+		// images are compared by their data: a new picture is a new result
+		const img = (data) => [{ type: "text", text: "Read image file [image/png]" }, { type: "image", data, mimeType: "image/png" }];
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const ctx = mkCtx();
+		const a = []; for (const d of ["AAAA", "BBBB", "CCCC", "DDDD"]) a.push(await call(h, ctx, "read", { path: "out.png" }, img(d)));
+		check("loop: a re-read of an image that changed is not a loop", flags(a), [[false, false], [false, false], [false, false], [false, false]]);
+		const b = []; for (let i = 0; i < 3; i++) b.push(await call(h, ctx, "read", { path: "same.png" }, img("SAME")));
+		check("loop: the identical image read again is", flags(b), [[false, false], [true, false], [false, true]]);
+		// render, read, tweak, render again, read again: nothing flagged
+		const g = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const c = [];
+		for (let i = 0; i < 5; i++) {
+			c.push(await sh(g, ctx, "python3 render.py", "wrote out.png"));
+			c.push(await call(g, ctx, "read", { path: "out.png" }, img(`frame${i}`)));
+			c.push(await sh(g, ctx, `sed -i 's/width=${i}/width=${i + 1}/' render.py`, ""));
+		}
+		check("loop: render, read, tweak, render again: nothing flagged", c.some((r) => r.note || r.blocked), false);
+	}
+	{
+		// decay: the last identical result has to be among the last 20 results
+		for (const [others, want] of [[19, true], [20, false]]) {
+			const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+			const ctx = mkCtx();
+			await sh(h, ctx, A, "0"); await sh(h, ctx, A, "0");
+			for (let i = 0; i < others; i++) await sh(h, ctx, `sed -n '${i}p' notes.txt`, `line ${i}`);
+			check(`loop: ${others} other results since: ${want ? "still a loop" : "forgotten"}`, (await sh(h, ctx, A, "0")).blocked, want);
+		}
+	}
+	{
+		// a new prompt and a compaction clear loop state
+		for (const [label, ev, e] of [["a new prompt (input)", "input", { text: "next", source: "interactive" }], ["a new prompt (before_agent_start)", "before_agent_start", { prompt: "next" }], ["a compaction", "session_compact", {}]]) {
+			const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+			const ctx = mkCtx();
+			await sh(h, ctx, A, "0"); await sh(h, ctx, A, "0");
+			await h.emit(ev, e);
+			check(`loop: ${label} starts the count over`, flags([await sh(h, ctx, A, "0")]), [[false, false]]);
+		}
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const ctx = mkCtx();
+		await sh(h, ctx, A, "0"); await sh(h, ctx, A, "0");
+		await h.emit("input", { text: "note from an extension", source: "extension" });
+		check("loop: what an extension sends is not a new prompt", (await sh(h, ctx, A, "0")).blocked, true);
+	}
+	{
+		// 8 blocks within one prompt abort too, even when never 3 in a row
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const ctx = mkCtx();
+		await sh(h, ctx, A, "0"); await sh(h, ctx, A, "0");
+		const at = [];
+		for (let i = 0; i < 8; i++) {
+			const r = await sh(h, ctx, A, "0");
+			at.push([r.blocked, ctx.aborted]);
+			await sh(h, ctx, `grep -c DONE part${i}.log`, `${i}`);   // a variant with a new result: "in a row" starts over
+		}
+		check("loop: variant rotation: no abort for 7 blocks, abort at the 8th", at, [...Array(7).fill([true, 0]), [true, 1]]);
+		const g = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const cg = mkCtx();
+		await sh(g, cg, A, "0"); await sh(g, cg, A, "0");
+		for (let i = 0; i < 12; i++) {
+			await sh(g, cg, A, "0");
+			await sh(g, cg, `grep -c DONE part${i}.log`, `${i}`);
+			if (i % 4 === 3) { await g.emit("before_agent_start", { prompt: "next" }); await sh(g, cg, A, "0"); await sh(g, cg, A, "0"); }
+		}
+		check("loop: the total is per prompt", cg.aborted, 0);
+	}
+}
+
+// --- rules 5 and 6 see edits made through bash
+{
+	const settle = async (h) => (await h.emit("agent_before_settle", {}))?.entries?.[0]?.content ?? "";
+	for (const [label, cmd] of [["a heredoc into a file", "cat > src/calc.py <<'EOF'\ndef f(): return 1\nEOF"], ["sed -i", "sed -i 's/1/2/' src/calc.py"], ["a redirect", "printf 'x = 1\\n' > config.py"], ["tee", "echo 'x = 1' | tee settings.py"], ["a script that rewrites it", "python3 - <<'EOF'\nimport re\ns = open('src/calc.py').read()\nopen('src/calc.py', 'w').write(re.sub('1', '2', s))\nEOF"]]) {
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		bash(h, cmd); await result(h, "bash", "(no output)");
+		check(`bash edit (${label}) then finish: asks for a real run`, /no code has been executed/.test(await settle(h)), true);
+		bash(h, "python3 -c 'import calc'"); await result(h, "bash", "ok");
+		check(`bash edit (${label}), then a run: settles`, await h.emit("agent_before_settle", {}), undefined);
+	}
+	for (const [label, cmd] of [["a temp file", "cat > /tmp/probe.py <<'EOF'\nprint(1)\nEOF"], ["a test file", "cat > tests/test_calc.py <<'EOF'\nassert 1\nEOF"], ["a document", "echo '- done' >> NOTES.md"], ["a command's output", "grep -rn TODO src > todo.log"], ["/dev/null", "ls missing 2>/dev/null >/dev/null"], ["a read-only command", "grep -n 'open(\"calc.py\", \"w\")' src/tool.py"]]) {
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		bash(h, cmd); await result(h, "bash", "(no output)");
+		check(`bash write to ${label}: not a source edit, settles`, await h.emit("agent_before_settle", {}), undefined);
+	}
+	{
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		bash(h, "cat > calc.py <<'EOF'\nprint(1)\nEOF\npython3 calc.py"); await result(h, "bash", "1");
+		check("bash edit and a run in one call: settles", await h.emit("agent_before_settle", {}), undefined);
+		bash(h, "sed -i 's/1/2/' calc.py && python3 -m pytest -q"); await result(h, "bash", "3 passed in 0.1s");
+		check("sed -i and the tests in one call: settles", await h.emit("agent_before_settle", {}), undefined);
+	}
+	{
+		// rule 5: three bash edits of source with no test run in between
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		for (let i = 0; i < 2; i++) { bash(h, `sed -i 's/a${i}/b/' src/calc.py`); await result(h, "bash", "(no output)"); }
+		check("2 bash edits: no test reminder", await turn(h), undefined);
+		bash(h, "cat > src/util.py <<'EOF'\nx = 1\nEOF"); await result(h, "bash", "(no output)");
+		check("3 bash edits without a test run: test reminder", /Run your tests now/.test((await turn(h))?.entries?.[0]?.content ?? ""), true);
+		const g = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		for (let i = 0; i < 4; i++) { bash(g, `python3 run.py --seed ${i} > out${i}.log 2>&1`); await result(g, "bash", "(no output)"); }
+		check("runs that redirect their output: no test reminder", await turn(g), undefined);
+	}
+}
+
+// --- rule 6: "FAIL" in the output of a command that succeeded is not a failed check
+{
+	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+	bash(h, "python3 summarise.py results/"); await result(h, "bash", "suite      PASS  FAIL\nparser       12     0\nAssertionError cases covered: 4");
+	check("a report that prints FAIL, exit 0, not a test run: settles", await h.emit("agent_before_settle", {}), undefined);
+	bash(h, "node scripts/lint.js | grep -c FAILED"); await result(h, "bash", "0 FAILED");
+	check("a count of FAILED lines, exit 0: settles", await h.emit("agent_before_settle", {}), undefined);
+	bash(h, "python3 summarise.py results/"); await result(h, "bash", "Traceback (most recent call last):\n  ...\nKeyError: 'x'\n\nCommand exited with code 1", true);
+	check("the same command exiting non-zero with a traceback: failed check", /reported a failure/.test((await h.emit("agent_before_settle", {}))?.entries?.[0]?.content ?? ""), true);
+	bash(h, "bash test.sh"); await result(h, "bash", "case 1 ok\ncase 2 FAIL");
+	check("a test run that prints FAIL, exit 0: failed check", /reported a failure/.test((await h.emit("agent_before_settle", {}))?.entries?.[0]?.content ?? ""), true);
+}
+
+// --- rule 1: a whole-disk search that timed out is told to narrow down, not to raise the timeout
+{
+	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_BASH_TIMEOUT: "120", LETS_CODE_DISK_SCAN: "0" });
+	const last = (r) => r?.content?.at(-1)?.text ?? "";
+	bash(h, "find / -name 'settings.json' 2>/dev/null");
+	const r = await result(h, "bash", "Command timed out after 120 seconds", true);
+	check("disk scan stopped by the default timeout: hint to narrow the search", /search the project or a named directory instead/.test(last(r)), true);
+	check("disk scan stopped by the default timeout: no 'larger timeout' hint", /rerun with a larger/.test(last(r)), false);
+	bash(h, "grep -rn token ~", { timeout: 600 });
+	check("disk scan stopped by the model's own timeout: the same hint", /search the project or a named directory instead/.test(last(await result(h, "bash", "Command timed out after 600 seconds", true))), true);
+	bash(h, "find ./src -name '*.ts' | xargs wc -l");
+	check("a project search stopped by the default: the 'larger timeout' hint", /rerun with a larger `timeout`/.test(last(await result(h, "bash", "Command timed out after 120 seconds", true))), true);
+}
+
+// --- per-task state starts again with each prompt
+{
+	const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_WRAP_TURNS: "2" });
+	await edit(h, "calc.py");
+	await h.emit("agent_before_settle", {}); await h.emit("agent_before_settle", {});
+	check("verify nudge: capped at 2 within a prompt", await h.emit("agent_before_settle", {}), undefined);
+	await h.emit("before_agent_start", { prompt: "now do the next thing", systemPromptOptions: { sections: {} } });
+	check("a new prompt: the verify cap starts again", (await h.emit("agent_before_settle", {}))?.continue, true);
+	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 5 tests\n\nOK");
+	advance(6 * 60_000);
+	check("wrap-up in the first task", /finish with a short summary/.test((await turn(h))?.entries?.[0]?.content ?? ""), true);
+	check("wrap-up: once per task", await turn(h), undefined);
+	await h.emit("input", { text: "another task", source: "interactive" });
+	advance(6 * 60_000);
+	check("a new prompt: the last task's green run does not carry over", await turn(h), undefined);
+	bash(h, "python3 test_t.py"); await result(h, "bash", "Ran 5 tests\n\nOK");
+	advance(6 * 60_000);
+	check("a new prompt: the wrap-up can come again after its own green run", /finish with a short summary/.test((await turn(h))?.entries?.[0]?.content ?? ""), true);
+	const g = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+	let n = 0;
+	for (let i = 0; i < 18; i++) { await edit(g, "calc.py"); if ((await turn(g))?.entries?.length) n++; }
+	check("test reminder: capped at 5 within a prompt", n, 5);
+	await g.emit("input", { text: "go on", source: "rpc" });
+	for (let i = 0; i < 3; i++) await edit(g, "calc.py");
+	check("a new prompt: the test reminder cap starts again", /Run your tests now/.test((await turn(g))?.entries?.[0]?.content ?? ""), true);
 }
 
 rmSync(work, { recursive: true, force: true });

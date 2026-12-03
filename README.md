@@ -604,21 +604,45 @@ the wrap-up is advice, and the firm stop is opt-in.
   (300 s; `0` or `off`: none); a timeout the model passes is kept. The
   prompt section names the default so the model passes a longer one for
   builds, test suites and installs, and a call stopped by the default gets
-  a one-line hint to rerun it with a larger `timeout`.
+  a one-line hint to rerun it with a larger `timeout`. A search of the
+  whole disk or home directory that timed out is told to narrow the search
+  instead.
 - **Cut-off replies.** A reply cut off by the output limit before any tool
-  call is continued with a note to act, up to 3 times per session.
+  call is continued with a note to act, up to 3 times in a row.
 - **Test reminder.** After 3 source edits with no test run in between, the
-  model is told to run its tests, up to 5 times per session.
+  model is told to run its tests, up to 5 times per prompt.
 - **Verification.** If pi tries to finish with edits no executed command
   has seen, or right after a failed check, it gets one continuation asking
-  for a real run, up to 2 times. Edits to documentation and text files
-  (`.md`, `.rst`, `.txt`, `.csv` and the like) do not count; config such
-  as `package.json` or CI YAML does.
+  for a real run, up to 2 times per prompt. Edits to documentation and text
+  files (`.md`, `.rst`, `.txt`, `.csv` and the like) do not count; config
+  such as `package.json` or CI YAML does. A failed check is a failing test
+  run, or a failure marker printed by a test run or by a command that
+  exited non-zero; the word FAIL in the output of a command that succeeded
+  is not one.
+- **Edits through bash count.** For the two rules above a bash call that
+  writes a source file is an edit like `edit` and `write`: a redirect or
+  heredoc into a file, `sed -i`, `tee`, `mv`, `cp`, or a script that opens
+  a file for writing. Tests, documents, temp files and a command's output
+  (`.log`, `.json` and the like) do not count. A script that rewrites a
+  source file is an edit, not a run of the code.
+- **Loops.** The same tool call returning the same result as its last run,
+  with no file changed in between, is a loop: the 2nd such result gets a
+  note (`LETS_CODE_LOOP_NUDGE`, 2), the next try is blocked
+  (`LETS_CODE_LOOP_STOP`, 2), and after 3 blocked calls in a row, or 8
+  within one prompt, the run is stopped (a subagent then ends and
+  reports). `0` turns a step off. Other calls in between do not break a
+  loop, unless one may have changed a file: an edit or write, or a bash
+  call that is not read-only (read-only: `grep`, `rg`, `cat`, `ls`,
+  `sed` without `-i`, `head`, `tail`, `wc`, `find` without
+  `-delete`/`-exec`, `git log|status|diff|show|branch`, `echo` and the
+  like, with no output redirected into a file). Images are compared by
+  their data, a count lapses once the last identical result is more than
+  20 results back, and a compaction or a new prompt clears the counts.
 - **Wrap-up.** Once the model's own tests have passed for
   `LETS_CODE_WRAP_TURNS` turns (6) and 2 minutes, or `LETS_CODE_WRAP_MINUTES`
   minutes (5), it is advised once to finish with a summary if every
   requirement is covered by a test it has run, and otherwise to test what
-  is missing. `LETS_CODE_WRAP_TURNS=0` turns the note off.
+  is missing, once per prompt. `LETS_CODE_WRAP_TURNS=0` turns the note off.
 - **Firm stop** (`LETS_CODE_FIRM_STOP=1`, off by default). If pi keeps
   calling tools for 6 turns or 4 minutes after the wrap-up note, with its
   tests passing and no file (source or test) edited since, it is told once

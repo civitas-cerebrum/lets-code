@@ -31,6 +31,7 @@ t "the proofer: the standard, the proof, the pages, the source" "$(grep -c "${D}
 t "the proofer: its final message" "$(grep -E '^(## |`P|The first line)' "${pf}" | tr '\n' '|')" "## The standard|## Order of work|## Severity|## Rules|## Final message|The first line is \`VERDICT: APPROVE\` or \`VERDICT: REVISE\`.|## Summary|## Findings|\`P<n> | <blocker|major|minor> | <place> | <title>\`|## Previous|\`P<n> | FIXED|OPEN\` per previous finding; \"none\" without them.|"
 t "the proofer: the design's integrity" "$(grep -c "for the design's" "${pf}") $(grep -c 'missing or uneven padding and margins' "${pf}") $(grep -c 'a styling or layout glitch the eye sees' "${pf}") $(grep -c 'fix "template: ..."' "${pf}")" "1 1 1 1"
 t "the dark theme: the standard and the proofer" "$(grep -c '^The theme is dark, always' "${M}") $(grep -c 'the dark theme) as JSON' "${pf}")" "1 1"
+t "an open defect is never minor, and said first" "$(grep -c 'Never a$' "${pf}") $(grep -c 'it stays open and is never rated minor' "${pf}") $(grep -c 'goes first in your final message under' "${af}")" "1 1 1"
 t "proofed before it is opened" "$(grep -c '^8\. The proof, always, before the PDF is handed in' "${af}") $(grep -c 'at most three rounds' "${af}") $(grep -c '^- The PDF is never opened or handed in unproofed' "${af}")" "1 1 1"
 t "not on Termux"                "$(sed -n 's/^platform: //p' "${af}")" "darwin, linux, win32"
 t "routed, use_for fits"         "$(grep -c '^route:' "${af}" || true) $([ "$(sed -n 's/^use_for: //p' "${af}" | wc -c)" -le 101 ] && echo yes)" "0 yes"

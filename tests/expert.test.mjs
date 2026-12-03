@@ -349,7 +349,7 @@ const brief = { target: "/bin/true", question: "what does --version print", purp
 		"expert-reviewer": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: 1800, brief: ["diff*", "criteria", "context", "previous_findings", "how_to_run", "constraints"] },
 		"design-reviewer": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: 1800, brief: ["diff*", "context", "conventions", "previous_findings", "constraints"] },
 		researcher: { tools: ["read", "bash", "grep", "find", "ls"], role: "researcher", timeout: 2700, brief: ["question*", "scope", "criteria", "known", "state"] },
-		"video": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: 3600, brief: ["video*", "task", "claims", "question", "outputs", "options", "job"] },
+		"video": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: 3600, brief: ["video*", "task", "claims", "question", "outputs", "options", "pdf", "job"] },
 		tester: { tools: ["read", "bash", "edit", "write", "grep", "find", "ls", "expert"], role: "tester", timeout: 3600, brief: ["target*", "goal*", "criteria", "how_to_run", "scope", "constraints", "report"] },
 		"api-tester": { tools: ["read", "bash", "edit", "write", "grep", "find", "ls"], role: "developer", timeout: 3600, brief: ["target*", "goal*", "spec", "auth", "how_to_run", "scope", "constraints"] },
 	};

@@ -1519,6 +1519,43 @@ it is not a model call on the chat endpoint. Not done: speaker names
 (Whisper does not diarize; the script says `VOICE`), audio events,
 translation.
 
+#### The PDF article
+
+`video pdf ID` turns a resolved analysis into a short read that can be
+shared like a news page. One text call writes it as JSON (kicker,
+headline, dek, key points, three to five sections, an even number of
+figures, a pull quote, an assessment when the job had a question, a
+footer naming the primary sources) from the summary, the transcript and
+the timeline with their times taken out; code fills the one template and a
+headless Chrome, Chromium or Edge (`VIDEO_CHROME`) prints it, with a
+profile of its own in the temp dir. English is the default; `--language`
+names another, and the page's labels come in that language. The article is
+about the subject, never the source: a check for the words that name a
+video (video, clip, footage, episode, presenter, narrator, viewer,
+`[m:ss]`) and one for figures the source never states (every number in
+the article against the numbers in the source) share one rewrite of those
+sentences, and what is still there is reported, not hidden: on the first
+real article the model invented a bill number for the footer, the check
+named it, and its rewrite kept it, so the expert lists it under Gaps. The layout is the one a first hand-made article
+settled on after three rounds of review: the margins on `@page` with the
+page's dark background (margins on a box print only on the first page, and
+white around a dark box), blocks kept whole, no heading at a page's foot,
+three lines either side of a paragraph break, and a short read: at most
+three pages (that first article printed to three), the last at least 45 %
+full. Before printing, the page is laid out on screen at the page's width
+and a script breaks it as the print would; the estimate matched the
+printed PDFs within a few points (95 % and 71 %; under zoom, 88 % and
+6 % against 88 % and 4 %). The fit is typographic first, as the hand-made
+one was: the page's type and spacing scaled (`zoom`, 0.85 to 1.12, the
+scale nearest the template's that fits). Only where none fits does one
+call shorten the article or add a section of substance (never more
+whitespace), each kept only when it fits better. A 27B model asked to
+shorten its own article returned it unchanged, and asked for 420 to 520
+words wrote 630: so the layout fits, and the calls are the fallback. The
+answers are kept in `writing/`, so printing again costs no call;
+`--again` writes it anew. The expert writes it in the job folder, under
+the temp dir its role allows, and the caller copies it where it is wanted.
+
 #### Outside a session
 
 Outside a session, `lets-code video ...` runs the launch's own

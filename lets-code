@@ -4705,13 +4705,14 @@ TS
 # ------------------------------------------------------------------ git guard
 # Safety net for small self-hosted models: all work happens on a pi/* branch,
 # so a broken edit or a bad `git` command never lands on main. Two parts:
-#   * here, at launch (zero tokens): if the cwd is a git work tree and HEAD is
-#     not on a pi/* branch, `git switch -c pi/<timestamp>` — uncommitted
-#     changes travel with the switch, nothing is lost.
-#   * a pi extension (git-guard) that blocks edit/write/bash
-#     while HEAD is off a pi/* branch (only plain git inspection and a
-#     switch to a pi/* branch may run), and on any branch refuses commands
-#     that destroy work irreversibly. It reads .git/HEAD from disk; nothing
+#   * here, at launch (zero tokens): nothing is switched. A session that only
+#     reads leaves the repo on its branch; launching no longer makes a branch.
+#   * a pi extension (git-guard): the first edit/write/bash that would write
+#     to a repo whose HEAD is off a pi/* branch first runs
+#     `git switch -c pi/<timestamp>` there (uncommitted changes travel with
+#     the switch, nothing is lost), then goes ahead. Where that cannot happen
+#     (a merge/rebase in progress, a failed switch) the write is blocked. On
+#     any branch it refuses commands that destroy work irreversibly. It reads .git/HEAD from disk; nothing
 #     is added to the system prompt or to tool results while the rules hold.
 #   * the same extension checkpoints uncommitted work: after each
 #     successful edit/write/bash in a pi/* repo (debounced 3 s) the working
@@ -4760,17 +4761,9 @@ git_guard_plan() {  # sets GG_MODE (on|off) and GG_NOTE
                     GG_MODE=on; GG_BRANCH=""; export LETS_CODE_GIT_GUARD_ON=1; return 0
                 fi
             done
-            # Always a fresh branch: switching to an existing one can fail on a
-            # conflicting dirty file; creating never does.
-            local name base n=1
-            base="pi/$(date +%Y%m%d-%H%M)"; name="${base}"
-            while git show-ref --verify -q "refs/heads/${name}"; do n=$((n + 1)); name="${base}-${n}"; done
-            git switch -q -c "${name}" 2>/dev/null || git checkout -q -b "${name}" 2>/dev/null || true
-            head="$(git symbolic-ref --short -q HEAD 2>/dev/null || true)"
-            case "${head}" in
-                pi/*) ;;
-                *) log_error "git guard: could not create ${name} (from '${head:-detached HEAD}'); pi will have to create a pi/* branch before it can write." ;;
-            esac ;;
+            # No switch here: the extension makes the pi/* branch at the first
+            # write, so a session that only reads leaves the branch alone.
+            head="" ;;
     esac
     GG_MODE=on; GG_BRANCH="${head}"
     export LETS_CODE_GIT_GUARD_ON=1
@@ -4786,12 +4779,15 @@ pi_write_gitguard_extension() {
 // Written by lets-code (git guard); regenerated on launch, edits are overwritten.
 // Off by default. Active in a pi launched by lets-code with the git guard on
 // (LETS_CODE_GIT_GUARD_ON=1), or once /git-guard on is given in the session,
-// which does the launch's pi/* branch switch then and is remembered for later
-// launches (lets-code-state.json, key gitGuard; /git-guard off likewise).
+// which is remembered for later launches (lets-code-state.json, key gitGuard;
+// /git-guard off likewise).
 // Checked before edit/write/bash:
-//   1. the target repo's HEAD must be on a pi/* branch (a rebase/bisect/merge in
-//      progress on one counts), else only git inspection, finishing/aborting the
-//      operation, or a switch to a pi/* branch may run;
+//   1. a write goes to a repo whose HEAD is on a pi/* branch (a rebase/bisect/merge
+//      in progress on one counts). The first write to a repo off one switches it
+//      to a fresh pi/<timestamp> branch (changes come along), then runs; nothing
+//      is switched while the session only reads. Where no switch can happen (an
+//      operation in progress, or LETS_CODE_GIT_GUARD_LAZY=0) only git inspection,
+//      finishing/aborting the operation, or a switch to a pi/* branch may run;
 //   2. on any branch, commands that destroy work irreversibly are refused
 //      (force push, branch -D, reset --hard, checkout/restore discarding changes,
 //      clean -f, stash drop, rm of .git or the tree), writes into .git are refused,
@@ -5328,7 +5324,11 @@ const stdinScript = (sh: string) => `git guard: a script piped into ${sh} cannot
 const tooLong = () => `git guard: too many commands in one call (> ${MAX_CMDS}); split it up.`;
 
 // ================================================================ judging a bash call
-type Verdict = { block: true; reason: string } | undefined;
+// branchAt: the block is only that this repo's HEAD is off a pi/* branch; a switch there lifts it
+type Verdict = { block: true; reason: string; branchAt?: string } | undefined;
+// the off-branch block: a fresh pi/* branch lifts it, unless an operation is in progress or this
+// command itself moved HEAD (via), where a switch would drop the operation or be undone
+const offPi = (r: Repo, via?: string): Verdict => ({ block: true, reason: offBranch(r, via), ...(r.op || via ? {} : { branchAt: r.top }) });
 const READONLY = new Set(["cat", "ls", "less", "more", "head", "tail", "grep", "egrep", "fgrep", "rg", "ag", "wc", "diff", "file", "stat", "pwd", "echo", "printf", "true", "false", "test", "[", "which", "type", "du", "df", "tree", "sort", "uniq", "cut", "tr", "jq", "yq", "md5sum", "sha256sum", "basename", "dirname", "realpath", "readlink", "date", "env", "printenv", "id", "whoami", "hostname", "uname", "sleep", "exit", "return", "popd", "dirs", "shift", "export", "local", "declare", "set", "unset", "read", "wait", "seq", "xxd", "od", "strings", "column", "nl", "tac", "rev", "bat", "fd", "find"]);
 // Commands that write files: which arguments they write to.
 const WRITERS: Record<string, (f: Flags, plain: string[]) => string[]> = {
@@ -5422,7 +5422,7 @@ function judgeBashOnce(cmd: string, cwd0: string): Verdict {
 	const judgeDir = (dir: string, real?: string): Verdict => {
 		const [repo, via] = repoAt(dir);
 		if (real !== undefined && inGitDir(real, repo)) return { block: true, reason: gitDirWrite() };
-		return onPi(repo) ? undefined : { block: true, reason: offBranch(repo!, via) };
+		return onPi(repo) ? undefined : offPi(repo!, via);
 	};
 	const writeTarget = (w: string): Verdict => {
 		const p = expand(piPath(w), vars, cwd);
@@ -5490,7 +5490,7 @@ function judgeBashOnce(cmd: string, cwd0: string): Verdict {
 			if (bad) return { block: true, reason: destructive(`git ${bad}`) };
 			const created = createdBranch(g);
 			if (created !== null && !isPi(created)) return { block: true, reason: badName(created) };
-			if (!onPi(repo) && !allowedOffBranch(g, repo!)) return { block: true, reason: offBranch(repo!, via) };
+			if (!onPi(repo) && !allowedOffBranch(g, repo!)) return offPi(repo!, via);
 			if (repo) {  // the rest of the call runs where this leaves HEAD
 				const to = movesHeadTo(g, repo); if (to !== null) moved.set(repo.top, { branch: to, via: `git ${g.verb} ${to || "--detach"}` });
 				const { pos } = flagsOf(g.args, g.verb);
@@ -5664,10 +5664,13 @@ export function startBranch(cwd: string, now = new Date()): string {
 	return now2.startsWith(PREFIX) ? `switched to ${now2} (from ${head || "detached HEAD"})` : `could not create ${name} from '${head || "detached HEAD"}'; a pi/* branch is needed before edits`;
 }
 
+// read per call: LETS_CODE_GIT_GUARD_LAZY=0 blocks writes off a pi/* branch instead of making one
+const lazy = () => !["0", "off", "false", "no"].includes((process.env.LETS_CODE_GIT_GUARD_LAZY ?? "").trim().toLowerCase());
+
 export default function (pi: ExtensionAPI) {
 	const child = Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0;
 	pi.registerCommand("git-guard", {
-		description: "The git guard: on (this repo onto a pi/* branch now, edits off it and irreversible git commands blocked, checkpoints) or off; remembered for later launches",
+		description: "The git guard: on (writes go to a pi/* branch, made at the first write; irreversible git commands blocked; checkpoints) or off; remembered for later launches",
 		getArgumentCompletions: (prefix: string) => ["on", "off", "status"].filter((a) => a.startsWith(prefix.trim())).map((a) => ({ value: a, label: a })),
 		handler: async (args: string, ctx: any) => {
 			const a = args.trim().toLowerCase();
@@ -5678,7 +5681,7 @@ export default function (pi: ExtensionAPI) {
 			if (!a || a === "status") { say(active ? `git guard: on${pinNote}` : `git guard: off — /git-guard on turns it on${pinNote}`); return; }
 			const on = a === "on";
 			let what = "";
-			if (on) { what = startBranch(ctx?.cwd ?? process.cwd()); active = true; process.env.LETS_CODE_GIT_GUARD_ON = "1"; }
+			if (on) { what = lazy() ? "a pi/* branch is made at the first write" : startBranch(ctx?.cwd ?? process.cwd()); active = true; process.env.LETS_CODE_GIT_GUARD_ON = "1"; }
 			else { active = false; delete process.env.LETS_CODE_GIT_GUARD_ON; }
 			let saved = "";
 			if (!child) { try { remember(on); saved = ", and for later launches"; } catch (e) { saved = ` (not remembered: ${e instanceof Error ? e.message : String(e)})`; } }
@@ -5689,21 +5692,31 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_call", async (event, ctx) => {
 		if (!active) return undefined;
 		const input = event.input as Record<string, unknown>;
-		let verdict: Verdict;
-		switch (event.toolName) {
-			case "edit": case "write": {
-				const real = realPath(piPath(String(input.path ?? "")), ctx.cwd), repo = repoOf(dirname(real));
-				verdict = inGitDir(real, repo) ? { block: true, reason: gitDirWrite() } : onPi(repo) ? undefined : { block: true, reason: offBranch(repo!) };
-				break;
+		const judge = (): Verdict => {
+			switch (event.toolName) {
+				case "edit": case "write": {
+					const real = realPath(piPath(String(input.path ?? "")), ctx.cwd), repo = repoOf(dirname(real));
+					return inGitDir(real, repo) ? { block: true, reason: gitDirWrite() } : onPi(repo) ? undefined : offPi(repo!);
+				}
+				case "bash": case "powershell":
+					try { const c = String(input.command ?? ""); return judgeBash(lcwIsWin() && event.toolName === "powershell" ? winScript(c) : c, ctx.cwd); }
+					catch { return { block: true, reason: `git guard: this command is too complex to judge; simplify it.` }; }  // fail closed
+				default: return undefined;
 			}
-			case "bash": case "powershell":
-				try { const c = String(input.command ?? ""); verdict = judgeBash(lcwIsWin() && event.toolName === "powershell" ? winScript(c) : c, ctx.cwd); }
-				catch { verdict = { block: true, reason: `git guard: this command is too complex to judge; simplify it.` }; }  // fail closed
-				break;
-			default: return undefined;  // read-only tools and custom tools are never blocked
+		};
+		if (!["edit", "write", "bash", "powershell"].includes(event.toolName)) return undefined;  // read-only tools and custom tools are never blocked
+		let verdict = judge();
+		// the first write to a repo off a pi/* branch: make the branch there, then judge again (a call can
+		// write to several repos; each gets its own). Reads never get here, so they switch nothing.
+		for (let i = 0; i < 4 && verdict?.branchAt && lazy(); i++) {
+			const what = startBranch(verdict.branchAt);
+			if (!what.startsWith("switched to")) break;
+			const say = `git guard: ${what} for the first write in ${verdict.branchAt}`;
+			if (ctx?.hasUI && ctx.ui) ctx.ui.notify(say, "info"); else console.error(`[lets-code] ${say}`);
+			verdict = judge();
 		}
 		if (!verdict && checkpointsOn()) await checkpointNow(targetDir(event.toolName, input, ctx.cwd));
-		return verdict;
+		return verdict ? { block: true, reason: verdict.reason } : undefined;
 	});
 
 	{
@@ -6121,6 +6134,15 @@ pi_write_agentguard_extension() {
 //      and no file edited since, it is told once to stop and summarise. In wave 10 an adaptive session solved its task at 9 minutes, got
 //      the wrap-up at 17, then spent 13 more minutes hand-tracing expected outputs
 //      for one detail (and getting them wrong) without editing anything.
+//  16. loops, at every thinking level (dynamic or fixed, top session or subagent): the
+//      same tool call (same tool, same input) returning the same result as its last
+//      run with no file edited in between counts as a loop. At the 3rd such result
+//      the result gets a note (LETS_CODE_LOOP_NUDGE); from the 5th the call is
+//      blocked (LETS_CODE_LOOP_STOP); after 3 blocked calls in a row with no new
+//      result between them the run is aborted, so a subagent ends and reports. Other
+//      calls in between do not break the loop: an Inkling 2 Mini subagent alternated
+//      two greps of one log, both answering "DONE itemsMatching", 213 times in 2
+//      minutes until killed. Polling whose output changes is not a loop. 0 turns a step off.
 // Apart from that prompt section, nothing is added unless a rule acts.
 // LETS_CODE_AGENT_GUARD_LOG=<file> appends one JSON line per guard action.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -6146,6 +6168,11 @@ const WRAP_MS = Math.max(1, Number(process.env.LETS_CODE_WRAP_MINUTES) || 5) * 6
 const BURST_TURNS = Math.max(1, Number(process.env.LETS_CODE_BURST_TURNS) || 3);
 const MAX_BURSTS = Math.max(0, Number(process.env.LETS_CODE_MAX_BURSTS ?? 8));
 const LOG = lcwNative(process.env.LETS_CODE_AGENT_GUARD_LOG ?? "");
+// the loop rule (16): note at LOOP_NUDGE identical results, block from LOOP_STOP, abort after LOOP_ABORT blocks
+const loopKnob = (v: string | undefined, dflt: number) => { const r = (v ?? "").trim().toLowerCase(); return OFF_WORDS.includes(r) ? 0 : Math.max(1, Math.floor(Number(r)) || dflt); };
+const LOOP_NUDGE = loopKnob(process.env.LETS_CODE_LOOP_NUDGE, 3);
+const LOOP_STOP = loopKnob(process.env.LETS_CODE_LOOP_STOP, 5);
+const LOOP_ABORT = 3;
 const MAX_LENGTH_NUDGES = 3;
 const TEST_REMIND_EDITS = 3;
 const MAX_TEST_REMINDERS = 5;
@@ -6196,6 +6223,13 @@ const WRAP_TEXT =
 const STOP_TEXT =
 	"[lets-code] Stop now. Your tests pass, and since the wrap-up note you have changed no file: more " +
 	"re-checking will not change the result. Reply with a short summary of what you built and make no further tool calls.";
+const loopNote = (n: number) =>
+	`[lets-code] This exact call has now returned the same result ${n} times with no file changed in between. ` +
+	"Running it again will not tell you anything new: act on this result (change the code, run a different check) or finish with a summary.";
+const loopBlock = (n: number) =>
+	`lets-code loop guard: this exact call already returned the same result ${n} times with no file changed; it is not run again. ` +
+	"Act on that result: change the code, run a different check, or finish with a summary. If you are waiting for something, wait in one call (sleep) or check another signal.";
+const LOOP_ABORT_TEXT = "lets-code loop guard: the model kept repeating calls that return the same result; the run is stopped.";
 const STOP_AFTER_TURNS = 6;
 const STOP_AFTER_MS = 4 * 60_000;
 const VERIFY_TEXT =
@@ -6302,6 +6336,9 @@ export class Detector {
 	pendingExec = false;
 	lastCommand = "";
 	recentCalls: { sig: string; mutations: number }[] = [];
+	// the loop rule: per call signature, its last result and how many times in a row it came back unchanged.
+	// Kept apart from repeats and reset(): it acts at every level and survives bursts.
+	loops = new Map<string, { mutations: number; result: string; count: number }>();
 	now: () => number;
 	constructor(now: () => number = () => Date.now()) {
 		this.now = now;
@@ -6313,12 +6350,30 @@ export class Detector {
 		this.recentCalls = [];
 		this.best = null;
 	}
+	static sig(name: string, input: unknown): string {
+		return name + ":" + JSON.stringify(input);
+	}
+	/** How many times in a row this call returned the same result with no file change since (0: none). */
+	loopCount(sig: string): number {
+		const l = this.loops.get(sig);
+		return l && l.mutations === this.mutations ? l.count : 0;
+	}
+	/** Records a result of the call `sig`; returns how many times in a row it has now come back the same. */
+	loopResult(sig: string, isError: boolean, text: string): number {
+		const result = (isError ? "E:" : "") + text;
+		const l = this.loops.get(sig);
+		const count = l && l.mutations === this.mutations && l.result === result ? l.count + 1 : 1;
+		this.loops.delete(sig);
+		this.loops.set(sig, { mutations: this.mutations, result, count });
+		if (this.loops.size > 64) this.loops.delete(this.loops.keys().next().value as string);
+		return count;
+	}
 	toolCall(name: string, input: unknown): void {
 		if (name === "bash") {
 			this.lastCommand = String((input as any)?.command ?? "");
 			this.pendingExec = EXEC_RE.test(this.lastCommand);
 		}
-		const sig = name + ":" + JSON.stringify(input);
+		const sig = Detector.sig(name, input);
 		// identical call with no file change since: the model is going in circles
 		if (this.recentCalls.some((c) => c.sig === sig && c.mutations === this.mutations)) this.repeats++;
 		this.recentCalls = [...this.recentCalls, { sig, mutations: this.mutations }].slice(-4);
@@ -6570,8 +6625,26 @@ export default function (pi: ExtensionAPI) {
 		return undefined;
 	});
 
-	pi.on("tool_call", async (event: any) => {
+	// the loop rule (16): the signature of each call in flight (a batch may call several before any result)
+	const loopSigs = new Map<string, string>();
+	const loopBlocked = new Set<string>();
+	let loopBlocks = 0;
+	pi.on("tool_call", async (event: any, ctx: any) => {
 		if (event.parentToolCallId) return undefined;
+		const sig = Detector.sig(event.toolName, event.input);
+		const seen = d.loopCount(sig);
+		if (LOOP_STOP > 0 && seen >= LOOP_STOP) {
+			loopBlocks++;
+			loopBlocked.add(String(event.toolCallId));
+			log("loop-block", { tool: event.toolName, count: seen, blocks: loopBlocks });
+			if (loopBlocks >= LOOP_ABORT) {
+				log("loop-abort", { tool: event.toolName, count: seen });
+				if (ctx?.hasUI && ctx.ui) ctx.ui.notify(LOOP_ABORT_TEXT, "warning"); else console.error(`[lets-code] ${LOOP_ABORT_TEXT}`);
+				try { ctx?.abort?.(); } catch {}
+			}
+			return { block: true, reason: loopBlock(seen) };
+		}
+		loopSigs.set(String(event.toolCallId), sig);
 		d.toolCall(event.toolName, event.input);
 		if (BASH_TIMEOUT > 0 && event.toolName === "bash" && event.input && event.input.timeout == null) {
 			event.input.timeout = BASH_TIMEOUT;
@@ -6592,6 +6665,22 @@ export default function (pi: ExtensionAPI) {
 			: undefined;
 		const failing = d.toolResult(event.toolName, !!event.isError, text, String(event.input?.path ?? ""));
 		if (failing !== null) log("tests", { failing });
+		// the loop rule (16), at every level: a call that keeps returning the same result gets a note
+		const id = String(event.toolCallId);
+		const sig = loopSigs.get(id);
+		loopSigs.delete(id);
+		let looped = hinted;
+		if (loopBlocked.delete(id)) {
+			// our own block coming back: not a result of the call
+		} else if (sig !== undefined) {
+			const count = d.loopResult(sig, !!event.isError, text);
+			if (count < 2) loopBlocks = 0;
+			if (LOOP_NUDGE > 0 && count >= LOOP_NUDGE) {
+				log("loop-nudge", { tool: event.toolName, count });
+				const base = looped ? looped.content : Array.isArray(event.content) ? event.content : [];
+				looped = { content: [...base, { type: "text", text: "\n" + loopNote(count) }] };
+			}
+		}
 		// adaptive mode: a green run arms the dial-down (applied after a settled turn, see turn_end);
 		// a red run cancels it and returns to base
 		if (AUTO && failing !== null && base !== down) {
@@ -6616,7 +6705,7 @@ export default function (pi: ExtensionAPI) {
 				log("escalate", { why: trigger.why, to: AUTO, burst: bursts });
 			}
 		}
-		return hinted;
+		return looped;
 	});
 
 	pi.on("turn_end", async (event: any) => {
@@ -24842,7 +24931,7 @@ if [ -n "${GIT_GUARD}" ]; then LETS_CODE_GIT_GUARD_PIN="${GIT_GUARD}"; export LE
 pi_write_gitguard_extension
 case "${GG_MODE}" in
     off) GG_DESC="git guard is off (${GG_NOTE})" ;;
-    *)   GG_DESC="git guard: ${GG_BRANCH:-no pi/* branch yet}" ;;
+    *)   GG_DESC="git guard: ${GG_BRANCH:-a pi/* branch at the first write}" ;;
 esac
 
 unset LETS_CODE_AGENT_GUARD_ON LETS_CODE_THINKING_AUTO LETS_CODE_THINKING_BASE LETS_CODE_THINKING_DOWN

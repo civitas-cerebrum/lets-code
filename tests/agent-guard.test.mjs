@@ -29,7 +29,7 @@ function check(name, got, want) {
 // Each load gets its own copy so module-level env reads see that load's env.
 let loads = 0;
 async function load(env) {
-	for (const k of ["LETS_CODE_AGENT_GUARD_ON", "LETS_CODE_THINKING_AUTO", "LETS_CODE_BASH_TIMEOUT", "LETS_CODE_WRAP_TURNS", "LETS_CODE_WRAP_MINUTES", "LETS_CODE_AGENT_GUARD_LOG", "LETS_CODE_BURST_TURNS", "LETS_CODE_MAX_BURSTS", "LETS_CODE_FINAL_REVIEW", "LETS_CODE_PLAN_BURST", "LETS_CODE_PLAN_LEVEL", "LETS_CODE_THINKING_BASE", "LETS_CODE_THINKING_DOWN", "LETS_CODE_FIRM_STOP"]) delete process.env[k];
+	for (const k of ["LETS_CODE_AGENT_GUARD_ON", "LETS_CODE_THINKING_AUTO", "LETS_CODE_BASH_TIMEOUT", "LETS_CODE_WRAP_TURNS", "LETS_CODE_WRAP_MINUTES", "LETS_CODE_AGENT_GUARD_LOG", "LETS_CODE_BURST_TURNS", "LETS_CODE_MAX_BURSTS", "LETS_CODE_FINAL_REVIEW", "LETS_CODE_PLAN_BURST", "LETS_CODE_PLAN_LEVEL", "LETS_CODE_THINKING_BASE", "LETS_CODE_THINKING_DOWN", "LETS_CODE_FIRM_STOP", "LETS_CODE_LOOP_NUDGE", "LETS_CODE_LOOP_STOP", "LETS_CODE_SUBAGENT_DEPTH"]) delete process.env[k];
 	Object.assign(process.env, env);
 	const f = join(work, `agentguard-${loads++}.ts`);
 	writeFileSync(f, src);
@@ -680,6 +680,81 @@ for (const off of ["0", "off"]) {
 	h0.pi.level = "low";
 	await h0.emit("session_start", {});
 	check("top session: reset to BASE at session start", h0.pi.level, "medium");
+}
+
+// --- loops (rule 16): the same call returning the same result acts at every level
+{
+	let ids = 0;
+	const loopCtx = () => { const c = { aborted: 0, said: [], hasUI: true, ui: { notify: (m) => c.said.push(m) }, abort() { c.aborted++; } }; return c; };
+	// one call and its result; returns { blocked, note }
+	const step = async (h, ctx, command, out) => {
+		const id = `l${ids++}`;
+		const ev = { type: "tool_call", toolName: "bash", toolCallId: id, input: { command, timeout: 30 } };
+		const r = await h.handlers.tool_call(ev, ctx);
+		if (r?.block) { await h.handlers.tool_result({ type: "tool_result", toolName: "bash", toolCallId: id, input: ev.input, content: [{ type: "text", text: r.reason }], isError: true }, ctx); return { blocked: true, note: false, reason: r.reason }; }
+		const res = await h.handlers.tool_result({ type: "tool_result", toolName: "bash", toolCallId: id, input: ev.input, content: [{ type: "text", text: out }], isError: false }, ctx);
+		const note = (res?.content ?? []).map((c) => c.text ?? "").join("").includes("returned the same result");
+		return { blocked: false, note };
+	};
+	const A = "grep -c DONE .oracle/lead-build-7.log", B = "grep -n itemsMatching .oracle/lead-build-7.log";
+	// the Inkling session: two greps alternating, both answering the same, no edit between (fixed level, no AUTO)
+	for (const [label, env] of [["fixed level", {}], ["dynamic (high)", { LETS_CODE_THINKING_AUTO: "high" }], ["subagent", { LETS_CODE_SUBAGENT_DEPTH: "1" }]]) {
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", ...env });
+		const ctx = loopCtx();
+		const seq = [];
+		for (let i = 0; i < 14; i++) seq.push(await step(h, ctx, i % 2 ? B : A, "DONE itemsMatching"));
+		check(`loop ${label}: no note on the first two results of each call`, seq.slice(0, 4).map((r) => r.note), [false, false, false, false]);
+		check(`loop ${label}: note from the 3rd identical result`, [seq[4].note, seq[5].note], [true, true]);
+		check(`loop ${label}: calls run until 5 identical results each`, seq.slice(0, 10).every((r) => !r.blocked), true);
+		check(`loop ${label}: the 6th try of each is blocked`, [seq[10].blocked, seq[11].blocked], [true, true]);
+		check(`loop ${label}: the block names the loop`, /same result 5 times/.test(seq[10].reason), true);
+		check(`loop ${label}: aborted after 3 blocks in a row`, ctx.aborted >= 1 && seq[12].blocked, true);
+		check(`loop ${label}: the person is told`, ctx.said.some((m) => /loop guard/.test(m)), true);
+	}
+	{
+		// polling: the same command whose output changes is not a loop
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const ctx = loopCtx();
+		const seq = [];
+		for (let i = 0; i < 12; i++) seq.push(await step(h, ctx, "lets-code subagent status", `running, ${i * 10}s, ${i} tool calls`));
+		check("loop: polling with changing output: no note, no block", seq.some((r) => r.note || r.blocked), false);
+	}
+	{
+		// an edit in between: the next identical result starts over
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const ctx = loopCtx();
+		const a = []; for (let i = 0; i < 4; i++) a.push(await step(h, ctx, "python3 test_x.py", "1 failed"));
+		check("loop: note at the 3rd and 4th", [a[2].note, a[3].note], [true, true]);
+		edit(h, "x.py");
+		const b = []; for (let i = 0; i < 6; i++) b.push(await step(h, ctx, "python3 test_x.py", "1 failed"));
+		check("loop: after an edit the count starts over", [b[0].note, b[1].note, b[2].note], [false, false, true]);
+		check("loop: ... and blocks only after 5 more", [b[4].blocked, b[5].blocked], [false, true]);
+		check("loop: one block alone does not abort", ctx.aborted, 0);
+	}
+	{
+		// a parallel batch: both calls announced before either result
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const ctx = loopCtx();
+		let notes = 0;
+		for (let i = 0; i < 3; i++) {
+			const e1 = { type: "tool_call", toolName: "read", toolCallId: `p${i}a`, input: { path: "a.txt" } }, e2 = { type: "tool_call", toolName: "read", toolCallId: `p${i}b`, input: { path: "b.txt" } };
+			await h.handlers.tool_call(e1, ctx); await h.handlers.tool_call(e2, ctx);
+			const r1 = await h.handlers.tool_result({ type: "tool_result", toolName: "read", toolCallId: e1.toolCallId, input: e1.input, content: [{ type: "text", text: "AAA" }], isError: false }, ctx);
+			const r2 = await h.handlers.tool_result({ type: "tool_result", toolName: "read", toolCallId: e2.toolCallId, input: e2.input, content: [{ type: "text", text: i === 2 ? "B changed" : "BBB" }], isError: false }, ctx);
+			notes += (r1?.content ? 1 : 0) * 10 + (r2?.content ? 1 : 0);
+		}
+		check("loop: a batch keeps each call's own result (a looped, b changed)", notes, 10);
+	}
+	{
+		// thresholds: LETS_CODE_LOOP_STOP=0 never blocks, LETS_CODE_LOOP_NUDGE=0 adds no note
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_LOOP_STOP: "0", LETS_CODE_LOOP_NUDGE: "off" });
+		const ctx = loopCtx();
+		const seq = []; for (let i = 0; i < 12; i++) seq.push(await step(h, ctx, A, "same"));
+		check("loop: both steps off: nothing", seq.some((r) => r.note || r.blocked), false);
+		const h2 = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_LOOP_NUDGE: "2", LETS_CODE_LOOP_STOP: "3" });
+		const s2 = []; for (let i = 0; i < 4; i++) s2.push(await step(h2, loopCtx(), A, "same"));
+		check("loop: thresholds from the environment", s2.map((r) => [r.note, r.blocked]), [[false, false], [true, false], [true, false], [false, true]]);
+	}
 }
 
 rmSync(work, { recursive: true, force: true });

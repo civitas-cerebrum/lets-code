@@ -13,6 +13,8 @@ import { pathToFileURL } from "node:url";
 
 const extPath = process.argv[2] ?? join(homedir(), ".pi/agent/extensions/lets-code/git-guard.ts");
 process.env.LETS_CODE_GIT_GUARD_ON = "1";
+// the judge on its own: a write off a pi/* branch is blocked, not branched (the lazy switch is tested at the end)
+process.env.LETS_CODE_GIT_GUARD_LAZY = "0";
 
 // Node strips types but does not resolve the type-only import of a package
 // that is not installed here; rewrite the extension into a temp copy without it.
@@ -830,6 +832,53 @@ if (WIN) {
 	await check("off again: the write passes", call("write", { path: join(m, "a.txt"), content: "x" }, m), false);
 	await cmd.handler("on", ctxAt(m));   // the rest of the run, if any, as before
 	git(m, "switch", "-q", "main");
+}
+
+console.log("# lazy branch (default): the first write off a pi/* branch makes one; reads switch nothing");
+{
+	delete process.env.LETS_CODE_GIT_GUARD_LAZY;
+	const said = [];
+	const at = (cwd) => handler({ type: "tool_call", toolCallId: "x", toolName: "bash", input: { command: "x" } }, { cwd });
+	const callUI = (toolName, input, cwd) => handler({ type: "tool_call", toolCallId: "x", toolName, input }, { cwd, hasUI: true, ui: { notify: (m) => said.push(m) } });
+	const branch = (d) => git(d, "branch", "--show-current").trim();
+	const t = (name, ok, why = "") => check(name, Promise.resolve(ok ? undefined : { block: true, reason: String(why) }), false);
+	const r = repo("main");
+	writeFileSync(join(r, "wip.txt"), "dirty");
+	await check("lazy: read-only bash on main passes", callUI("bash", { command: "git status && cat wip.txt && ls" }, r), false);
+	await check("lazy: grep on main passes", callUI("bash", { command: "grep -rn x ." }, r), false);
+	await t("lazy: reads leave main checked out", branch(r) === "main", branch(r));
+	await check("lazy: a write on main passes", callUI("write", { path: join(r, "a.txt"), content: "x" }, r), false);
+	await t("lazy: ... on a fresh pi/* branch", branch(r).startsWith("pi/"), branch(r));
+	await t("lazy: ... the dirty file came along", readFileSync(join(r, "wip.txt"), "utf8") === "dirty");
+	await t("lazy: ... main untouched", git(r, "rev-list", "--count", "main").trim() === "1");
+	await t("lazy: ... the person is told", /switched to pi\//.test(said.at(-1) ?? ""), said.at(-1));
+	const first = branch(r);
+	await check("lazy: the next write stays on that branch", callUI("write", { path: join(r, "b.txt"), content: "x" }, r), false);
+	await t("lazy: ... no second branch", branch(r) === first, branch(r));
+	const b = repo("main");
+	await check("lazy: a bash write on main passes", callUI("bash", { command: "echo x > out.txt" }, b), false);
+	await t("lazy: ... on a pi/* branch", branch(b).startsWith("pi/"), branch(b));
+	const c = repo("main");
+	await check("lazy: an irreversible command is still refused", callUI("bash", { command: "git reset --hard" }, c), true);
+	await t("lazy: ... and makes no branch", branch(c) === "main", branch(c));
+	await check("lazy: a write into .git is still refused", callUI("write", { path: join(c, ".git/config"), content: "x" }, c), true);
+	await t("lazy: ... and makes no branch", branch(c) === "main", branch(c));
+	await check("lazy: a command that leaves pi/* itself is not undone by a switch", callUI("bash", { command: "echo x > a && git switch main && echo y > b" }, b), true);
+	const m2 = repo("main");
+	git(m2, "switch", "-q", "-c", "other"); writeFileSync(join(m2, "f"), "a"); git(m2, "add", "f"); git(m2, "commit", "-q", "-m", "a");
+	git(m2, "switch", "-q", "main"); writeFileSync(join(m2, "f"), "b"); git(m2, "add", "f"); git(m2, "commit", "-q", "-m", "b");
+	try { git(m2, "merge", "-q", "other"); } catch {}
+	await check("lazy: a merge in progress: the write is blocked", callUI("write", { path: join(m2, "g.txt"), content: "x" }, m2), true);
+	await t("lazy: ... and no switch drops the merge", branch(m2) === "main", branch(m2));
+	const two = repo("main"), other = repo("main");
+	await check("lazy: one call writing to two repos", callUI("bash", { command: `echo x > ${other}/o.txt && echo y > z.txt` }, two), false);
+	await t("lazy: ... both on pi/* branches", branch(two).startsWith("pi/") && branch(other).startsWith("pi/"), `${branch(two)} ${branch(other)}`);
+	const cmd = commands["git-guard"], ctxAt = (cwd) => ({ cwd, hasUI: true, ui: { notify: (m) => said.push(m) } });
+	const g2 = repo("main");
+	await cmd.handler("on", ctxAt(g2));
+	await t("lazy: /git-guard on switches nothing", branch(g2) === "main", branch(g2));
+	await t("lazy: ... and says when it will", /first write/.test(said.at(-1) ?? ""), said.at(-1));
+	void at;
 }
 
 console.log(`\n${n} cases, ${fail ? "FAILURES" : "all passed"}`);

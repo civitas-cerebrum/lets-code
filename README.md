@@ -559,11 +559,14 @@ sessions not started by lets-code. It defers to a machine-wide
 Small models make the mistakes a reviewer would catch: a wrong
 `reset --hard`, an edit that guts a file, a stray `rm`. So:
 
-- **Work happens on a `pi/*` branch.** At launch, a repo that is not on one
-  gets `pi/<timestamp>`; uncommitted changes come along. In the session, a
-  hook reads `.git/HEAD` before each edit, write and bash call. On any
-  other branch only inspection, `--continue`/`--abort` and a switch back
-  to a `pi/*` branch are allowed.
+- **Writes happen on a `pi/*` branch.** Launching switches nothing: a
+  session that only reads leaves the repo on its branch. A hook reads
+  `.git/HEAD` before each edit, write and bash call; the first one that
+  writes to a repo off a `pi/*` branch first switches it to a fresh
+  `pi/<timestamp>` (uncommitted changes come along). While a merge or
+  rebase is in progress (or with `LETS_CODE_GIT_GUARD_LAZY=0`) no branch
+  is made: only inspection, `--continue`/`--abort` and a switch to a
+  `pi/*` branch are allowed.
 - **Irreversible commands are refused on every branch:** force pushes,
   `branch -D`, `reset --hard`, `checkout <path>`, `clean -f`, `stash drop`,
   writes into `.git`, `rm` of the repo or `.git`, and their aliases and

@@ -589,7 +589,7 @@ PY
 rm -f "${F}/requests.jsonl" "${F}/opened.txt"
 set +e; VIDEO_OPEN="${F}/opener.py" vs pdf --article "${F}/report.json" --open > "${F}/pdf.out" 2> "${F}/pdf.err"; rc=$?; set -e
 RH="${F}/report.html"
-t "article: printed beside the JSON, opened, no model call" "${rc} $(cat "${F}/pdf.out") $(head -c 4 "${F}/report.pdf") $(cat "${F}/opened.txt") $([ -s "${F}/requests.jsonl" ] && echo calls || echo none)" "0 ${F}/report.pdf %PDF ${F}/report.pdf none"
+t "article: printed beside the JSON, opened, no model call" "${rc} $(cat "${F}/pdf.out") $(head -c 4 "${F}/report.pdf") $(tr '\\' / < "${F}/opened.txt") $([ -s "${F}/requests.jsonl" ] && echo calls || echo none)" "0 ${F}/report.pdf %PDF ${F}/report.pdf none"
 t "article: the claims table, its tones, the notes" "$(grep -o 'class="tone-[a-z]*"' "${RH}" | tr '\n' ' ') $(grep -c '<th>What was said</th>' "${RH}") $(grep -o '<li>' "${RH}" | wc -l | tr -d ' ') $(grep -c 'aria-label="Notes and sources"' "${RH}")" "class=\"tone-good\" class=\"tone-bad\" class=\"tone-none\"  1 4 1"
 t "article: the verdict first, under the headline" "$(grep -oE 'class="(meta|verdict|keypoints|tablewrap|footer|sources)"' "${RH}" | sed 's/class=//; s/"//g' | tr '\n' ' ')" "meta verdict keypoints tablewrap footer sources "
 t "article: footnote marks, escaped markup, its language" "$(grep -o '<sup class="fn">[0-9]</sup>' "${RH}" | wc -l | tr -d ' ') $(grep -c 'Is tuna as healthy as &lt;they&gt; say?' "${RH}") $(grep -c '<html lang="tr">' "${RH}")" "4 2 1"

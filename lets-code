@@ -594,6 +594,36 @@ else:
     esac
 }
 
+# Image limit probe. A server may cap the images in one request (vLLM's
+# --limit-mm-per-prompt; HyperQwen ships {"image":{"count":1}}), and pi sends
+# every image of the conversation with each request: once the session holds
+# more, every request is refused ("At most 1 image(s) may be provided in one
+# prompt"), even a plain question. One request with 32 tiny images and
+# max_tokens 1: a refusal that names the limit gives it (any cap up to 31).
+# Sets IMAGE_LIMIT ("" = none found: no cap applied; a refusal later in the
+# session still sets it, see the image-limit extension).
+probe_image_limit() {  # probe_image_limit <base-url-without-/v1> <model>
+    local base="$1" model="$2" payload tls body
+    IMAGE_LIMIT=""
+    payload="$(python3 -c '
+import base64, json, struct, sys, zlib
+def png(rgb):
+    raw = b"".join(b"\x00" + rgb * 16 for _ in range(16))
+    c = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">IIBBBBB", 16, 16, 8, 2, 0, 0, 0)) + c(b"IDAT", zlib.compress(raw)) + c(b"IEND", b"")
+img = lambda b: {"type": "image_url", "image_url": {"url": "data:image/png;base64," + base64.b64encode(b).decode()}}
+print(json.dumps({"model": sys.argv[1], "max_tokens": 1, "temperature": 0, "chat_template_kwargs": {"enable_thinking": False},
+    "messages": [{"role": "user", "content": [{"type": "text", "text": "ok"}] + [img(png(bytes([8 * i, 0, 255 - 8 * i]))) for i in range(32)]}]}))' "${model}" 2>/dev/null)" || return 0
+    tls="$(tls_args_for "${base}")"
+    local IFS='|'; # shellcheck disable=SC2086
+    body="$(curl -s --max-time 60 ${tls:+$tls} -H "Authorization: Bearer ${TOKEN:-dummy-key}" \
+        -H "Content-Type: application/json" -d "${payload}" "${base}/v1/chat/completions" 2>/dev/null)" || return 0
+    IMAGE_LIMIT="$(printf '%s' "${body}" | python3 -c '
+import re, sys
+m = re.search(r"[Aa]t most (\d+) image", sys.stdin.read())
+print(m.group(1) if m else "")' 2>/dev/null)"
+}
+
 # Template effort probe. Some chat templates carry their own effort control
 # besides enable_thinking: Qwen3.8's takes reasoning_effort low|medium|xhigh,
 # defaults to xhigh, and puts an instruction in the system prompt ("think
@@ -1040,7 +1070,7 @@ PY
 # feature off now stays inert, as each still checks its own switch. A
 # "lets-code" directory the user made (an extension there not written by
 # lets-code) is left alone and lets-code-ext is used instead.
-LC_EXT_FEATURES="agent-guard backend claude-code core-memory disposable-thinking footer git-guard grounding mandate memory-guard sandbox session-tag experts subagents thinking compaction-fit"
+LC_EXT_FEATURES="agent-guard backend claude-code core-memory disposable-thinking footer git-guard grounding mandate memory-guard sandbox session-tag experts subagents thinking compaction-fit image-limit"
 LC_EXT_ROOT=""
 LC_ACTIVE=""    # the features whose module this launch wrote, i.e. the ones on
 lc_written() {  # lc_written <file>: true when lets-code wrote <file>
@@ -1329,7 +1359,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // pi's load order when they were separate extensions (alphabetical)
-export const FEATURES = ["agent-guard", "backend", "claude", "claude-code", "core-memory", "disposable-thinking", "footer", "git-guard", "grounding", "mandate", "memory-guard", "sandbox", "session-tag", "sessions", "experts", "factory", "subagents", "thinking", "compaction-fit"];
+export const FEATURES = ["agent-guard", "backend", "claude", "claude-code", "core-memory", "disposable-thinking", "footer", "git-guard", "grounding", "mandate", "memory-guard", "sandbox", "session-tag", "sessions", "experts", "factory", "subagents", "thinking", "compaction-fit", "image-limit"];
 
 export function moduleFile(dir: string, name: string): string | undefined {
 	return [join(dir, `${name}.ts`), join(dir, name, "index.ts")].find((f) => existsSync(f));
@@ -5728,6 +5758,84 @@ export default function (pi: ExtensionAPI) {
 		});
 		pi.on("session_shutdown", async () => { if (checkpointsOn()) await flushCheckpoints(); });
 	}
+}
+TS
+    lc_ts_platform >> "${tmp}"
+    chmod 644 "${tmp}"
+    if cmp -s "${tmp}" "${f}"; then rm -f "${tmp}"; else mv "${tmp}" "${f}"; fi
+}
+
+# ------------------------------------------------------------- image limit
+# A server may accept only a few images in one request (vLLM's
+# --limit-mm-per-prompt), while pi sends every image of the conversation with
+# each request: once a session has read more images than that, every request
+# is refused, even a plain question. This extension sends only the newest
+# LETS_CODE_MAX_IMAGES images (probed at launch, see probe_image_limit) and
+# puts a one-line note where each older one was. A refusal that names a
+# limit the launch did not know sets it for the rest of the session.
+pi_write_image_limit_extension() {
+    local dir f tmp
+    lc_ext_module image-limit; dir="${LC_MOD_DIR}"; f="${LC_MOD_FILE}"
+    tmp="$(mktemp "${dir}/.image-limit.XXXXXX")"
+    cat > "${tmp}" <<'TS'
+// Written by lets-code (image limit); regenerated on launch, edits are overwritten.
+// pi sends every image of the conversation with each request; a server that
+// accepts at most N per request (LETS_CODE_MAX_IMAGES, probed at launch) then
+// refuses every request once the session holds more. Only the newest N images
+// go to the model; each older one is replaced by a one-line note naming it.
+// Only the request changes: the session file and what pi shows keep them all.
+// A refusal "At most N image(s) may be provided in one prompt" sets N for the
+// rest of the session (and for pi processes started from it).
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+export function limitOf(raw: string | undefined): number {
+	const n = Math.floor(Number((raw ?? "").trim() || "x"));
+	return Number.isFinite(n) && n > 0 ? n : 0;
+}
+/** The limit a server's refusal names, or 0. */
+export function limitFromError(text: string): number {
+	const m = /at most (\d+) image/i.exec(text);
+	return m ? Number(m[1]) : 0;
+}
+const NOTE = "[image left out of this request: the server accepts only the newest images in one request; read the file again to see it]";
+
+/** Keeps the newest `max` images; older ones become a text note. Returns null when nothing changes. */
+export function keepNewestImages(messages: any[], max: number): { messages: any[]; dropped: number } | null {
+	if (!(max > 0)) return null;
+	let total = 0;
+	for (const m of messages) if (Array.isArray(m?.content)) for (const c of m.content) if (c?.type === "image") total++;
+	let drop = total - max;
+	if (drop <= 0) return null;
+	const dropped = drop;
+	const out = messages.map((m) => {
+		if (drop <= 0 || !Array.isArray(m?.content) || !m.content.some((c: any) => c?.type === "image")) return m;
+		const content = m.content.map((c: any) => (c?.type === "image" && drop-- > 0 ? { type: "text", text: NOTE } : c));
+		return { ...m, content };
+	});
+	return { messages: out, dropped };
+}
+
+export default function (pi: ExtensionAPI) {
+	let max = limitOf(process.env.LETS_CODE_MAX_IMAGES);
+	pi.on("context", async (event: any) => {
+		const out = keepNewestImages(event?.messages ?? [], max);
+		return out ? { messages: out.messages } : undefined;
+	});
+	// a limit the launch did not know: learnt from the refusal, for the next request
+	const learn = (text: string, ctx: any) => {
+		const n = limitFromError(text);
+		if (!n || n === max) return;
+		max = n;
+		process.env.LETS_CODE_MAX_IMAGES = String(n);
+		const say = `lets-code: the server accepts at most ${n} image${n === 1 ? "" : "s"} per request; older images now go to the model as a note. Send your message again.`;
+		if (ctx?.hasUI && ctx.ui) ctx.ui.notify(say, "warning"); else console.error(`[lets-code] ${say}`);
+	};
+	pi.on("turn_end", async (event: any, ctx: any) => { learn(String(event?.message?.errorMessage ?? ""), ctx); return undefined; });
+	pi.on("agent_end", async (event: any, ctx: any) => {
+		const ms: any[] = Array.isArray(event?.messages) ? event.messages : [];
+		learn(String(ms.at(-1)?.errorMessage ?? ""), ctx);
+		return undefined;
+	});
 }
 TS
     lc_ts_platform >> "${tmp}"
@@ -24824,6 +24932,23 @@ if [ -z "${VISION}" ]; then
     esac
 fi
 log_verbose "image input: ${VISION}"
+# images per request: LETS_CODE_MAX_IMAGES pins it (0 = no cap); otherwise a
+# vision model on an OpenAI-dialect endpoint is asked once (probe_image_limit)
+unset IMAGE_LIMIT
+if [ -n "${LETS_CODE_MAX_IMAGES:-}" ]; then
+    IMAGE_LIMIT="${LETS_CODE_MAX_IMAGES}"
+elif [ "${VISION}" = true ] && [ -z "${VIDEO_SCAN_CLI}" ]; then
+    # (`lets-code video` sends one image per request: no cap to learn)
+    case "${API}" in
+        openai-completions|openai-responses) probe_image_limit "${BASE_URL}" "${MODEL}" ;;
+    esac
+fi
+if [ -n "${IMAGE_LIMIT:-}" ] && [ "${IMAGE_LIMIT}" != 0 ]; then
+    export LETS_CODE_MAX_IMAGES="${IMAGE_LIMIT}"
+    log_verbose "images per request: at most ${IMAGE_LIMIT}; older ones go to the model as a note"
+else
+    unset LETS_CODE_MAX_IMAGES
+fi
 # `lets-code video ...`: the endpoint, model and vision are known now.
 # The helper takes them as a session's children do (LETS_CODE_BACKEND, the
 # key in LETS_CODE_TOKEN) and refuses a text-only model itself.
@@ -24974,6 +25099,8 @@ if [ -n "${DISPOSABLE_THINKING}" ]; then LETS_CODE_DISPOSABLE_THINKING_PIN="${DI
 pi_write_disposable_thinking_extension
 # compaction fit: summaries that fit the window (inert with LETS_CODE_COMPACTION_FIT=0)
 pi_write_compaction_fit_extension
+# image limit: only the newest images a request may carry are sent (LETS_CODE_MAX_IMAGES)
+pi_write_image_limit_extension
 DT_DESC=""; [ "${DT_MODE}" = on ] || DT_DESC=" (all of it sent back each turn)"
 
 # grounding guard: look facts up instead of guessing; read before overwrite

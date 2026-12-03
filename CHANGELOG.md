@@ -68,7 +68,11 @@ model on your own hardware:
   verdict; a video always goes to the video expert (never captions); by
   default a plain-language PDF for any reader (the verdict first, a
   "what was said, and what we found" table, details in footnotes), printed
-  with `video pdf --article` and opened; not on Termux, whose always-on
+  with `video pdf --article`. Every note carries a clickable link.
+  Before the PDF is opened, a team-only PDF proofer (`video pdf --proof`
+  measures layout glitches in Chrome; the proofer looks at every printed page for design integrity) checks it against the standard and
+  the report, and the fact-checker fixes what it finds, for up to three
+  rounds. Not on Termux, whose always-on
   expert line is full
 - the software factory: a ticket through plan, build, two reviews, tests,
   a judge and the suite in its own worktree, with checkpoints

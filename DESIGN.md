@@ -1618,7 +1618,34 @@ table "what was said, and what we found" with the finding in words a
 reader knows (correct, out of date, exaggerated, wrong, could not be
 checked) coloured by tone, and a paragraph only where a finding needs
 explaining. Every detail (the figures, who says so, the dates, the
-links) is a numbered footnote. It is not a second template: `video pdf
+links) is a numbered footnote, and every footnote carries its link, clickable in the PDF: a reader can open each source, and the print refuses a note without one.
+
+No PDF is opened or handed in unproofed. The fact-checker's team has a
+third member, the PDF proofer: a reviewer with `route: false`, so it
+costs nothing on the always-on expert line and only its lead starts it.
+It runs `video pdf --proof`, a mechanical check with no model:
+- the PDF is newer than its JSON;
+- the page has a verdict, a table and three to five key points;
+- every footnote mark has its note, and every note is cited and has a link;
+- no link or id appears in the text;
+- no sentence runs over 25 words.
+
+It then measures the page in Chrome as printed. It finds blocks that run
+past the margin, content that is cut off, boxes with no inner padding,
+and blocks that overlap. Only the outermost glitch is named. The first
+real-browser run found one: a long unbroken word in a table cell pushed
+the table past the margin, and cells now wrap.
+
+It also screenshots the printed pages side by side. They are laid out in
+CSS columns the size of an A4 content box, so the screen breaks them
+where print does, with no PDF rasteriser needed. The proofer looks at
+every page and compares the JSON with the standard in method.md and with
+report.md. It judges the design's integrity as well: padding, spacing,
+alignment, overlaps, clipping, fonts and colours. It returns APPROVE or
+REVISE, with the exact fix to the JSON
+for each finding. The fact-checker fixes, reprints and proofs again, for
+at most three rounds, then opens the PDF and names any finding still
+open. It is not a second template: `video pdf
 --article FILE.json` prints any page in the article's shape, with a
 table and its notes, through the same layout, fit and print check, with
 no job and no model call; for such a report the type is never scaled

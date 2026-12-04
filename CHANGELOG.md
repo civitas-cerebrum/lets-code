@@ -17,7 +17,7 @@ model on your own hardware:
 - guards: memory (off by default; a RAM watcher asks at 85 % use, a headless
   session declines), git (off by default, `/git-guard on`: a `pi/*` branch, refused irreversible
   commands, checkpoints before every tool call), agent (bash timeouts,
-  cut-off recovery, test reminders, dynamic thinking), grounding
+  cut-off recovery, test reminders, a loop stop), grounding
 - disposable thinking (on by default, `/disposable-thinking off`, `DISPOSABLE_THINKING` in the
   config): only the latest turn's thinking goes back to the model, where pi
   sends all of it; subagents follow the session's switch

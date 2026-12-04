@@ -48,8 +48,19 @@ bad() {  # bad <label> <expected words> [env=val ...] -- [flags...]
     check "${label}: no probe" "$(printf '%s\n' "${out}" | grep -c 'no endpoint reachable')" 0
 }
 bad "--thinking-level bogus" "got: bogus" -- --thinking-level bogus
-bad "--thinking-level adaptive:tall" "adaptive:tall" -- --thinking-level adaptive:tall
-bad "LETS_CODE_THINKING=auto:nope" "auto:nope" LETS_CODE_THINKING=auto:nope --
+# auto[:<l>] and adaptive[:<l>] (dynamic thinking, removed) do not stop a launch:
+# medium with one note, and the launch goes on (here, to the dead endpoint)
+gone() {  # gone <label> <level> [env=val ...] -- [flags...]
+    local label="$1" lvl="$2"; shift 2; local envs=()
+    while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
+    out="$(env "${dead}" ${envs[@]+"${envs[@]}"} bash "${lc}" "$@" </dev/null 2>&1)"
+    check "${label}: one note, medium" "$(printf '%s\n' "${out}" | grep -c "thinking level ${lvl} was removed.*using medium")" 1
+    check "${label}: not an error about the level" "$(printf '%s\n' "${out}" | grep -c 'thinking level must be')" 0
+}
+gone "--thinking-level adaptive" "adaptive" -- --thinking-level adaptive
+gone "--thinking-level auto:high" "auto:high" -- --thinking-level auto:high
+gone "LETS_CODE_THINKING=adaptive:xhigh" "adaptive:xhigh" LETS_CODE_THINKING=adaptive:xhigh --
+gone "LETS_CODE_THINKING=auto" "auto" LETS_CODE_THINKING=auto --
 bad "LETS_CODE_VISION=maybe" "got: maybe" LETS_CODE_VISION=maybe --
 bad "LETS_CODE_REASONING=maybe" "got: maybe" LETS_CODE_REASONING=maybe --
 bad "--api grpc" "api dialect: grpc" -- --api grpc

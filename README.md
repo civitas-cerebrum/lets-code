@@ -141,7 +141,7 @@ it, not a Claude Code clone. Where it stands:
 | 🧭 **Backend facts** | The agent knows its backend (server, model, API, context, thinking, vision) without discovering it, at no cost until it needs it: a prompt about the backend adds a short section, or the first command probing it gets the facts in its result. The API key is never written out. |
 | 🛟 **Git guard** (off by default: `/git-guard on`) | All work on a `pi/*` branch. `reset --hard`, force pushes and friends are refused. The tree is checkpointed before every tool call. |
 | 🧹 **Disposable thinking** (`/disposable-thinking off` turns it off) | pi sends every earlier turn's thinking back to the model with each request. Here only the latest turn keeps its thinking, so a long tool loop fills the context far slower. The session file keeps all of it. |
-| 🧭 **Agent guard** | Default bash timeout, a nudge to run tests after untested edits, a wrap-up hint once they pass, and thinking that switches on only while the model struggles. |
+| 🧭 **Agent guard** | Default bash timeout, a nudge to run tests after untested edits, a wrap-up hint once they pass, and a stop for a call that keeps returning the same result. |
 | 🧭 **Modes** (optional; `/plan` always) | `plan` explores read-only and ends in a numbered plan you approve before it runs (`/plan` works without the mandate too), `ask` confirms sudo, deletes, installs and out-of-project writes, `auto` is today's behaviour, `yolo` turns the rails off. Zero tokens on allowed calls. |
 | 🤝 **Claude Code projects** (automatic) | A project whose `.claude/` has hooks or workflow scripts works as it is: its hooks, workflows, skills, `/commands`, agents, permission rules, MCP servers and CLAUDE.md, read live at each start. Your own `~/.claude` stays out unless `CLAUDE_CODE=all`. Project hooks and servers wait for the folder to be trusted, as in Claude Code. |
 | 🐝 **Subagents** (on by default) | A `subagent` tool runs agent files in their own pi process through the same server and guards: one, several in parallel, or a chain. Costs a few hundred tokens, not thousands. |
@@ -193,7 +193,7 @@ lets-code --no-disposable-thinking  # send every turn's thinking back to the mod
 | `--context <tok>` | Context window (default: discovered, else 128000) |
 | `--output-cap <tok>` | Max output tokens (default 32768) |
 | `--api <dialect>` | `openai-completions` (default), `openai-responses`, `anthropic-messages`, `google-generative-ai` |
-| `--thinking-level <lvl>` | `off`, `minimal`, `low`, `medium`, `high` (default `medium`, or the default you set in pi; this flag decides for one launch), `xhigh` (opt-in, 32k budget, also selectable in-session; see server setup), `adaptive[:<lvl>]` (medium, low once the tests pass, bursts up on struggle), or `auto[:<lvl>]` (off, bursts up on struggle); see [Choosing a thinking level](#choosing-a-thinking-level) |
+| `--thinking-level <lvl>` | `off`, `minimal`, `low`, `medium`, `high` (default `medium`, or the default you set in pi; this flag decides for one launch), `xhigh` (opt-in, 32k budget, also selectable in-session; see server setup); see [Choosing a thinking level](#choosing-a-thinking-level) |
 | `--vision` / `--no-vision` | Pin image input instead of probing |
 | `--insecure` | Skip TLS verification |
 | `--git-guard` | Launch with the git guard (off by default; `/git-guard on` in a session turns it on and remembers it) |
@@ -606,55 +606,42 @@ the wrap-up is advice, and the firm stop is opt-in.
   builds, test suites and installs, and a call stopped by the default gets
   a one-line hint to rerun it with a larger `timeout`.
 - **Cut-off replies.** A reply cut off by the output limit before any tool
-  call is continued with a note to act, up to 3 times per session.
+  call is continued with a note to act, up to 3 times in a row.
 - **Test reminder.** After 3 source edits with no test run in between, the
-  model is told to run its tests, up to 5 times per session.
+  model is told to run its tests, up to 5 times per prompt.
 - **Verification.** If pi tries to finish with edits no executed command
   has seen, or right after a failed check, it gets one continuation asking
-  for a real run, up to 2 times. Edits to documentation and text files
-  (`.md`, `.rst`, `.txt`, `.csv` and the like) do not count; config such
-  as `package.json` or CI YAML does.
+  for a real run, up to 2 times per prompt. Edits to documentation and text
+  files (`.md`, `.rst`, `.txt`, `.csv` and the like) do not count; config
+  such as `package.json` or CI YAML does. A failed check is a failing test
+  run, or a failure marker printed by a test run or by a command that
+  exited non-zero; the word FAIL in the output of a command that succeeded
+  is not one.
+- **Edit and write calls only.** The two rules above count edits made
+  with the `edit` and `write` tools, not files changed through bash: a
+  scratch file cannot be told from source there, nor the model's own check
+  from a test run.
+- **Loops.** The same tool call returning the same result as its last run,
+  with no file changed in between, is a loop: the 2nd such result gets a
+  note (`LETS_CODE_LOOP_NUDGE`, 2), the next try is blocked
+  (`LETS_CODE_LOOP_STOP`, 2), and after 3 blocked calls in a row the run
+  is stopped (a subagent then ends and reports). `0` turns a step off. Other calls in between do not break a
+  loop, unless one may have changed a file: an edit or write, or a bash
+  call that is not read-only (read-only: `grep`, `rg`, `cat`, `ls`,
+  `sed` without `-i`, `head`, `tail`, `wc`, `find` without
+  `-delete`/`-exec`, `git log|status|diff|show|branch`, `echo` and the
+  like, with no output redirected into a file). Images are compared by
+  their data, a count lapses once the last identical result is more than
+  20 results back, and a compaction or a new prompt clears the counts.
 - **Wrap-up.** Once the model's own tests have passed for
   `LETS_CODE_WRAP_TURNS` turns (6) and 2 minutes, or `LETS_CODE_WRAP_MINUTES`
   minutes (5), it is advised once to finish with a summary if every
   requirement is covered by a test it has run, and otherwise to test what
-  is missing. `LETS_CODE_WRAP_TURNS=0` turns the note off.
-- **Adaptive thinking** (`--thinking-level adaptive[:<ceiling>]`, opt-in).
-  Rests at medium while the task is unsolved, dials down to low once pi's
-  own tests pass and a later turn changes no source, back to medium if they
-  fail again, and bursts to the ceiling (default `high`) on the struggle
-  signals below. Faster and leaner than fixed medium on medium-sized tasks
-  in the benchmark; not yet shown to be faster on hard ones.
+  is missing, once per prompt. `LETS_CODE_WRAP_TURNS=0` turns the note off.
 - **Firm stop** (`LETS_CODE_FIRM_STOP=1`, off by default). If pi keeps
   calling tools for 6 turns or 4 minutes after the wrap-up note, with its
   tests passing and no file (source or test) edited since, it is told once
   to stop and summarise.
-- **Dynamic thinking** (`--thinking-level auto[:<ceiling>]`, default
-  `high`). The level is a ceiling. pi starts with thinking off; a struggle
-  signal (the same tests still failing after 3 runs, more failures after a
-  source edit with the tests untouched, 2 failed edits in a row, 2 syntax
-  errors, an identical tool call with no file change in between, 3 tool
-  errors in a row, 40 turns without passing tests) raises it to the ceiling
-  for a burst that opens with its reason as a one-line goal and ends when
-  that reason is resolved, after `LETS_CODE_BURST_TURNS` turns (3), or when
-  the tests pass. A new burst needs a new signal, at most
-  `LETS_CODE_MAX_BURSTS` (8) per session; a thinking turn without a tool
-  call is told once to act. Replayed over 131 benchmark sessions: no burst
-  on the 36 easy ones, a median of 3 raised turns out of 57 on hard ones.
-- **Final review** (`LETS_CODE_FINAL_REVIEW=auto`: dynamic mode, only after
-  a burst, the default; `on`: any level; `0`: off). When the model is about
-  to finish with its tests passing, it gets one turn (at the ceiling in
-  dynamic mode) to verify each task rule against an executed test. It is
-  verification only: a failing new test is checked against the task before
-  any source change, no bursts fire after it starts, and finishing needs a
-  green run after it.
-- **Draft check** (dynamic mode). When half or more of the tests, and at
-  least 5, fail in one of the first two test runs, one burst asks the model
-  to rethink the design rather than patch failures one at a time.
-- **Plan burst** (`LETS_CODE_PLAN_BURST=1`, dynamic mode). Thinking at
-  `LETS_CODE_PLAN_LEVEL` (default `low`) for the first turn(s), until the
-  first source file is written, plus a prompt line asking for a
-  rule-by-rule test plan. At the ceiling one plan turn thought 27-54k chars.
 
 Test results are read from the usual runners (unittest, pytest, "N passed,
 M failed" summaries) and from runs of a test file that print no summary:
@@ -679,9 +666,7 @@ model's thinking level), or `lets-code setup`. lets-code notices the first
 two at its next launch and keeps them per model in
 `~/.pi/agent/lets-code-state.json`. `--thinking-level` or
 `LETS_CODE_THINKING` decide for one launch without changing it. Subagents
-start at `medium` unless their agent file sets `thinking:`. With `auto` or
-`adaptive` the agent guard moves the level, so a default set in pi does not
-apply.
+start at `medium` unless their agent file sets `thinking:`.
 
 Measured October 2026 with pi against Qwen3.8-27B (local vLLM, and the same
 model on OpenRouter), on six Python tasks from easy to hard, scored by
@@ -692,8 +677,12 @@ hidden tests the agent never sees (11 rounds, about 190 sessions):
 | `off` | Fastest on easy and medium tasks, equally correct there; on hard tasks it thrashes (100-170 turns) and usually ends a test or two short. |
 | `medium` (default) | The quality bar: strongest first drafts, fully correct on the hard task 2 of 2 times on OpenRouter at 18-19 minutes, and stops on its own. |
 | `high` | Worst: rambles, times out, scores lowest. For Qwen3.8 it also brings the template's "consider plausible alternatives" instruction (see server setup). |
-| `adaptive` | Same correctness on medium-sized tasks at about 60% of medium's time and half its thinking; on the hard task slower than medium in the runs so far. |
-| `auto` | About 80% less thinking than medium, but slower and slightly less correct: starting from off, the first draft is weaker and repairing it takes many cheap turns. |
+
+The dynamic levels `adaptive[:<lvl>]` and `auto[:<lvl>]` (the agent guard
+moved the level during a session) were removed in December 2026: tuned on
+these Qwen runs, opt-in, and of little use on the models used since, which
+reason whatever the level says. A config or flag that still names one
+launches at `medium` with a note.
 
 The fixes that helped at every level are on by default: per-level hard
 thinking budgets, the template effort mapping, bash timeouts, cut-off reply

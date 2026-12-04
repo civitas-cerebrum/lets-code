@@ -6292,6 +6292,9 @@ const loopNote = (n: number) =>
 const loopBlock = (n: number) =>
 	`lets-code loop guard: this exact call already returned the same result ${n} times with no file changed; it is not run again. ` +
 	"Act on that result: change the code, run a different check, or finish with a summary. If you are waiting for something, wait in one call (sleep) or check another signal.";
+const loopBatchBlock = (n: number) =>
+	`lets-code loop guard: this exact call is already made ${n} times in this message; it is not run again. ` +
+	"One run tells you what the others would: wait for its result and act on it.";
 const LOOP_ABORT_TEXT = "lets-code loop guard: the model kept repeating calls that return the same result; the run is stopped.";
 const STOP_AFTER_TURNS = 6;
 const STOP_AFTER_MS = 4 * 60_000;
@@ -6647,6 +6650,16 @@ export default function (pi: ExtensionAPI) {
 		const id = String(event.toolCallId);
 		const sig = Detector.sig(event.toolName, event.input);
 		const seen = d.loopCount(sig);
+		// the same call several times in one message: none has a result yet, so the count above is still 0
+		// (five `echo same-output` calls in one batch all ran). Calls of this batch that wait for their result
+		// count too; a block made for them is not a step towards the abort, which is for a loop over turns.
+		let waiting = 0;
+		for (const s of loopSigs.values()) if (s === sig) waiting++;
+		if (LOOP_STOP > 0 && seen < LOOP_STOP && seen + waiting >= LOOP_STOP) {
+			blocked.add(id);
+			log("loop-block", { tool: event.toolName, count: seen, batch: waiting });
+			return { block: true, reason: loopBatchBlock(waiting) };
+		}
 		if (LOOP_STOP > 0 && seen >= LOOP_STOP) {
 			loopBlocks++;
 			blocked.add(id);
@@ -6699,6 +6712,7 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("turn_end", async (event: any) => {
 		d.turnEnd();
+		loopSigs.clear();   // every call of the turn has its result by now: one that never got one must not count as waiting
 		const m = event.message ?? {};
 		const content = Array.isArray(m.content) ? m.content : [];
 		const madeToolCall = content.some((c: any) => c && c.type === "toolCall");

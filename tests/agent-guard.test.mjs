@@ -366,6 +366,23 @@ for (const off of ["0", "off"]) {
 		check(`loop ${label}: the person is told`, ctx.said.some((m) => /loop guard/.test(m)), true);
 	}
 	{
+		// one message with the same call five times (a batch: every call announced before any result)
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const ctx = loopCtx();
+		const evs = Array.from({ length: 5 }, (_, i) => ({ type: "tool_call", toolName: "bash", toolCallId: `b${i}`, input: { command: "echo same-output", timeout: 30 } }));
+		const calls = [];
+		for (const ev of evs) calls.push(!!(await h.handlers.tool_call(ev, ctx))?.block);
+		check("loop: a batch of five identical calls: two run, the rest are blocked", calls, [false, false, true, true, true]);
+		check("loop: batch blocks do not abort", ctx.aborted, 0);
+		for (const ev of evs.slice(0, 2)) await h.handlers.tool_result({ type: "tool_result", toolName: "bash", toolCallId: ev.toolCallId, input: ev.input, content: [{ type: "text", text: "same-output" }], isError: false }, ctx);
+		await h.handlers.turn_end({ message: { content: [{ type: "toolCall" }] } }, ctx);
+		check("loop: ... and the next try, a turn later, is blocked as a loop", (await step(h, ctx, "echo same-output", "same-output")).blocked, true);
+		// two different calls in a batch are untouched
+		const g = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		const r1 = await g.handlers.tool_call({ type: "tool_call", toolName: "bash", toolCallId: "x1", input: { command: "ls a" } }, ctx), r2 = await g.handlers.tool_call({ type: "tool_call", toolName: "bash", toolCallId: "x2", input: { command: "ls b" } }, ctx);
+		check("loop: a batch of different calls: none blocked", [!!r1?.block, !!r2?.block], [false, false]);
+	}
+	{
 		// polling: the same command whose output changes is not a loop
 		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
 		const ctx = loopCtx();

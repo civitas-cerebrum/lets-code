@@ -2601,8 +2601,10 @@ const NEW: RegExp[] = [
 	new RegExp(`\\b(?:changelog|release notes|what'?s[- ]new|news|latest changes|recent changes) (?:of|for|in|from|to) ${LC}`, "i"),
 	/\bwhat(?:'s| is| has)?(?: \w+){0,2} (?:new|changed|different) (?:in|with|about) (?:you|yourself)\b/i,
 	/\bwhat(?:'s| is| has| have| did)?(?: \w+){0,3} (?:new|changed|change|different|added|improved) (?:in|with|since|after) (?:this|the new|the latest|the last|the current|your(?: new| latest| last| current)?) (?:version|update|release|upgrade) ?[?!.]*$/i,
-	/\bwhat (?:did|has|does) (?:the|this|that|your|the last|the latest|the new) (?:update|upgrade|new version|version) (?:bring|brought|change|changed|add|added|do|give|introduce|include)(?: \w+)? ?[?!.]*$/i,
-	/\bwhat(?:'s| is| has)? (?:new|changed) since (?:the|my|your) (?:last |latest )?(?:update|upgrade) ?[?!.]*$/i,
+	// "what did the last lets-code update bring?" went unseen in a live session, and the model answered from an old backup of the script
+	new RegExp(`\\bwhat (?:did|has|does|have) (?:the|this|that|your|my|the last|the latest|the new|the recent) (?:${LC} )?(?:update|upgrade|new version|version|release)(?: of ${LC})? (?:bring|brought|change|changed|add|added|do|give|introduce|introduced|include|included)(?: \\w+)? ?[?!.]*$`, "i"),
+	new RegExp(`\\bwhat(?:'s| is| has)? (?:new|changed) since (?:the|my|your) (?:last |latest |previous )?(?:${LC} )?(?:update|upgrade|version|release) ?[?!.]*$`, "i"),
+	new RegExp(`\\b(?:the|your|my) (?:last|latest|recent|new) ${LC} (?:update|upgrade|version|release)\\b`, "i"),
 ];
 export function asksWhatsNew(prompt: string): boolean {
 	const q = strip(prompt);

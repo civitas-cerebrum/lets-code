@@ -2171,7 +2171,11 @@ export default function (pi: ExtensionAPI) {
 		// Claude through Claude Code (the claude module) reads as Anthropic's: (anthropic) haiku
 		const claude = !!m?.provider && m.provider === (process.env.LETS_CODE_CLAUDE_PROVIDER || "Anthropic");
 		// a run saved before its numbers were kept: no model to name, the right side stays empty
-		let model = m?.id ? (claude ? m.id.replace(/^claude-/, "") : m.id) : vr ? "" : "no model";
+		// a model served under a fixed name (borealis-shim) reads as what it is, where the server said so:
+		// inkling-2-mini + inkling-pi (LETS_CODE_MODEL_REAL, set at launch for LETS_CODE_SERVED_MODEL)
+		const real = process.env.LETS_CODE_MODEL_REAL || "";
+		const known = !!real && !claude && !!m?.id && m.id === process.env.LETS_CODE_SERVED_MODEL && (!m.provider || m.provider === (process.env.LETS_CODE_PROVIDER || "lets-code"));
+		let model = m?.id ? (claude ? m.id.replace(/^claude-/, "") : known ? real : m.id) : vr ? "" : "no model";
 		if (m?.reasoning) { const lvl = (vr ? vx?.thinkingLevel : pi.getThinkingLevel?.()) ?? "off"; model += lvl === "off" ? " • thinking off" : ` • ${lvl}`; }
 		if ((data.getAvailableProviderCount?.() ?? 1) > 1 && m?.provider) model = `(${claude ? "anthropic" : m.provider}) ${model}`;
 		const right = mode ? (model ? `${mode}${color("dim", " · ")}${color("dim", model)}` : mode) : model ? color("dim", model) : "";
@@ -26488,6 +26492,8 @@ pick_theme_once
 
 export LETS_CODE_TOKEN="${TOKEN}"
 export LETS_CODE_PROVIDER="${PROVIDER_ID}"
+# the model behind the served name, for the footer (empty: the server did not say, the name is shown)
+export LETS_CODE_SERVED_MODEL="${MODEL}" LETS_CODE_MODEL_REAL="${MODEL_REAL:-}"
 # the backend facts for the agent (see pi_write_backend_extension); no secrets
 LETS_CODE_BACKEND="$(printf '%s' "${MODELS_JSON}" | LC_MODEL="${MODEL}" python3 -c '
 import json, os, sys

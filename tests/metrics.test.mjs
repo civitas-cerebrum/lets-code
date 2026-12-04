@@ -151,6 +151,23 @@ try {
 	t("full: cost; output estimated (~)", x.foot().slice(1), ["↑500 ↓300 · 22.0%/262k (auto) · $0.012 · 40.0 tok/s · TTFT 0.1s · ~40 out"]);
 	clock = 5000; x.ev("before_provider_request");
 	clock = 6000; x.ev("message_end", { message: { role: "assistant", usage: { output: 0 } } });
+	{
+		// a model served under a fixed name: the footer names the model behind it, where the launch learned it
+		const env = { LETS_CODE_METRICS_ON: "1", LETS_CODE_SERVED_MODEL: "borealis-shim", LETS_CODE_MODEL_REAL: "inkling-2-mini + inkling-pi" };
+		const r = await load(env, { model: { id: "borealis-shim", provider: "lets-code", reasoning: true, contextWindow: 346112 } });
+		r.ev("session_start");
+		t("full: the model behind a served name", r.foot()[0].endsWith(" inkling-2-mini + inkling-pi • medium"), true);
+		const o = await load(env, { model: { id: "other-model", provider: "lets-code", reasoning: true, contextWindow: 346112 } });
+		o.ev("session_start");
+		t("full: another model picked in the session keeps its own name", o.foot()[0].endsWith(" other-model • medium"), true);
+		const c2 = await load(env, { providers: 2, model: { id: "claude-haiku", provider: "Anthropic", reasoning: true, contextWindow: 200000 } });
+		c2.ev("session_start");
+		t("full: Claude is not renamed", c2.foot()[0].endsWith(" (anthropic) haiku • medium"), true);
+		delete process.env.LETS_CODE_SERVED_MODEL; delete process.env.LETS_CODE_MODEL_REAL;
+		const n = await load({ LETS_CODE_METRICS_ON: "1" }, { model: { id: "borealis-shim", provider: "lets-code", reasoning: true, contextWindow: 346112 } });
+		n.ev("session_start");
+		t("full: the server did not say: the served name", n.foot()[0].endsWith(" borealis-shim • medium"), true);
+	}
 	t("full: nothing streamed", x.foot()[1].endsWith(" · 40.0 tok/s · TTFT 1.0s · ~0 out"), true);
 
 	// learned characters per token: 90 tokens for 320 characters

@@ -141,7 +141,7 @@ it, not a Claude Code clone. Where it stands:
 | 🧭 **Backend facts** | The agent knows its backend (server, model, API, context, thinking, vision) without discovering it, at no cost until it needs it: a prompt about the backend adds a short section, or the first command probing it gets the facts in its result. The API key is never written out. |
 | 🛟 **Git guard** (off by default: `/git-guard on`) | All work on a `pi/*` branch. `reset --hard`, force pushes and friends are refused. The tree is checkpointed before every tool call. |
 | 🧹 **Disposable thinking** (`/disposable-thinking off` turns it off) | pi sends every earlier turn's thinking back to the model with each request. Here only the latest turn keeps its thinking, so a long tool loop fills the context far slower. The session file keeps all of it. |
-| 🧭 **Agent guard** | Default bash timeout, a nudge to run tests after untested edits, a wrap-up hint once they pass, and thinking that switches on only while the model struggles. |
+| 🧭 **Agent guard** | Default bash timeout, a nudge to run tests after untested edits, a wrap-up hint once they pass, and a stop for a call that keeps returning the same result. |
 | 🧭 **Modes** (optional; `/plan` always) | `plan` explores read-only and ends in a numbered plan you approve before it runs (`/plan` works without the mandate too), `ask` confirms sudo, deletes, installs and out-of-project writes, `auto` is today's behaviour, `yolo` turns the rails off. Zero tokens on allowed calls. |
 | 🤝 **Claude Code projects** (automatic) | A project whose `.claude/` has hooks or workflow scripts works as it is: its hooks, workflows, skills, `/commands`, agents, permission rules, MCP servers and CLAUDE.md, read live at each start. Your own `~/.claude` stays out unless `CLAUDE_CODE=all`. Project hooks and servers wait for the folder to be trusted, as in Claude Code. |
 | 🐝 **Subagents** (on by default) | A `subagent` tool runs agent files in their own pi process through the same server and guards: one, several in parallel, or a chain. Costs a few hundred tokens, not thousands. |
@@ -604,9 +604,7 @@ the wrap-up is advice, and the firm stop is opt-in.
   (300 s; `0` or `off`: none); a timeout the model passes is kept. The
   prompt section names the default so the model passes a longer one for
   builds, test suites and installs, and a call stopped by the default gets
-  a one-line hint to rerun it with a larger `timeout`. A search of the
-  whole disk or home directory that timed out is told to narrow the search
-  instead.
+  a one-line hint to rerun it with a larger `timeout`.
 - **Cut-off replies.** A reply cut off by the output limit before any tool
   call is continued with a note to act, up to 3 times in a row.
 - **Test reminder.** After 3 source edits with no test run in between, the
@@ -619,18 +617,15 @@ the wrap-up is advice, and the firm stop is opt-in.
   run, or a failure marker printed by a test run or by a command that
   exited non-zero; the word FAIL in the output of a command that succeeded
   is not one.
-- **Edits through bash count.** For the two rules above a bash call that
-  writes a source file is an edit like `edit` and `write`: a redirect or
-  heredoc into a file, `sed -i`, `tee`, `mv`, `cp`, or a script that opens
-  a file for writing. Tests, documents, temp files and a command's output
-  (`.log`, `.json` and the like) do not count. A script that rewrites a
-  source file is an edit, not a run of the code.
+- **Edit and write calls only.** The two rules above count edits made
+  with the `edit` and `write` tools, not files changed through bash: a
+  scratch file cannot be told from source there, nor the model's own check
+  from a test run.
 - **Loops.** The same tool call returning the same result as its last run,
   with no file changed in between, is a loop: the 2nd such result gets a
   note (`LETS_CODE_LOOP_NUDGE`, 2), the next try is blocked
-  (`LETS_CODE_LOOP_STOP`, 2), and after 3 blocked calls in a row, or 8
-  within one prompt, the run is stopped (a subagent then ends and
-  reports). `0` turns a step off. Other calls in between do not break a
+  (`LETS_CODE_LOOP_STOP`, 2), and after 3 blocked calls in a row the run
+  is stopped (a subagent then ends and reports). `0` turns a step off. Other calls in between do not break a
   loop, unless one may have changed a file: an edit or write, or a bash
   call that is not read-only (read-only: `grep`, `rg`, `cat`, `ls`,
   `sed` without `-i`, `head`, `tail`, `wc`, `find` without
@@ -638,16 +633,6 @@ the wrap-up is advice, and the firm stop is opt-in.
   like, with no output redirected into a file). Images are compared by
   their data, a count lapses once the last identical result is more than
   20 results back, and a compaction or a new prompt clears the counts.
-- **Silent autopilot.** `LETS_CODE_AUTOPILOT_TURNS` turns in a row (30;
-  `0` or `off`: never) that call tools with no thinking and no text, at a
-  thinking level other than off, get a note on the last tool result: state
-  in two lines what is established and what is left, then write the
-  deliverable or finish. Repeated every 40 more such turns; a subagent is
-  asked at its 3rd note to finish with its report.
-- **Whole-disk scans.** A bash call that runs `find`, `grep -r` or `rg`
-  over `/`, `~`, `$HOME` or the home directory itself (not a directory
-  under it) is blocked with a one-line reason, unless the call sets its
-  own `timeout`. `LETS_CODE_DISK_SCAN=0` allows them.
 - **Wrap-up.** Once the model's own tests have passed for
   `LETS_CODE_WRAP_TURNS` turns (6) and 2 minutes, or `LETS_CODE_WRAP_MINUTES`
   minutes (5), it is advised once to finish with a summary if every

@@ -217,8 +217,7 @@
 #                LETS_CODE_SESSIONS_AUTOTURN (1: an idle session starts a turn on a message)
 #                LETS_CODE_SESSION_TAG (true|false), LETS_CODE_METRICS (true|false), LETS_CODE_METRICS_LOG (<file>), LETS_CODE_AGENT_GUARD (true|false), LETS_CODE_GROUNDING (true|false), LETS_CODE_BASH_TIMEOUT (s, default 300, 0 = none),
 #                LETS_CODE_WRAP_TURNS (6, 0 = off), LETS_CODE_WRAP_MINUTES (5), LETS_CODE_FIRM_STOP (0|1), LETS_CODE_TEMPLATE_EFFORT (auto|neutral|off),
-#                LETS_CODE_LOOP_NUDGE (2), LETS_CODE_LOOP_STOP (2; 0 = off),
-#                LETS_CODE_AUTOPILOT_TURNS (30, 0 = off), LETS_CODE_DISK_SCAN (1|0)
+#                LETS_CODE_LOOP_NUDGE (2), LETS_CODE_LOOP_STOP (2; 0 = off)
 #                LETS_CODE_OPENROUTER_PROVIDER (pin upstream providers, comma-separated, no fallbacks)
 # Needs: bash >= 3.2 (stock macOS is fine), curl, python3, pi CLI
 # (auto-installed on request).
@@ -6124,16 +6123,10 @@ TS
 #     edits and 4 minutes before the next test run;
 #   * a call that keeps returning the same result with no file changed gets a
 #     note, then is blocked, then the run is stopped (LETS_CODE_LOOP_NUDGE,
-#     LETS_CODE_LOOP_STOP): a subagent alternated two greps 213 times;
-#   * 30 turns in a row of tool calls with no reasoning and no text get a note
-#     to state what is established and write the deliverable
-#     (LETS_CODE_AUTOPILOT_TURNS; 0 = off): sessions ran 500+ such turns and
-#     never wrote it;
-#   * find, grep -r or rg over /, ~ or the home directory is blocked unless the
-#     call sets its own timeout (LETS_CODE_DISK_SCAN=0: allowed): 10 of 18 such
-#     commands ran 135-2399 s.
-# Edits made through bash (heredocs, sed -i, scripts) count as edits: Inkling
-# changes files that way almost always (26 write, 17 edit, 5,987 bash calls).
+#     LETS_CODE_LOOP_STOP): a subagent alternated two greps 213 times. For
+#     this rule a bash call that is not read-only counts as a file change:
+#     Inkling changes files through bash almost always (26 write, 17 edit,
+#     5,987 bash calls).
 # LETS_CODE_AGENT_GUARD_LOG=<file> appends one JSON line per guard action.
 # Inert unless LETS_CODE_AGENT_GUARD_ON=1. Rewritten when its content changes.
 pi_write_agentguard_extension() {
@@ -6151,9 +6144,7 @@ pi_write_agentguard_extension() {
 //      that never returns (a self-written fuzzer, a parser stuck in a loop) idled
 //      sessions for 19 and 38 minutes. The model can still pass a longer timeout
 //      itself: the prompt section names the default, and a call stopped by it
-//      gets a one-line hint to rerun with a larger timeout. A search of the whole
-//      disk or home directory that timed out gets a hint to narrow the search
-//      instead: more time is not what it needs (10 of 18 ran 135-2399 s).
+//      gets a one-line hint to rerun with a larger timeout.
 //   2. a reply cut off by the output limit before any tool call gets one
 //      continuation that tells the model to act instead of reasoning on. When
 //      the server ends a thinking section at its budget, the model can keep
@@ -6189,19 +6180,11 @@ pi_write_agentguard_extension() {
 //      printed by a test run or by a command that exited non-zero: the word
 //      FAIL in the output of a command that succeeded (a grep hit, a log read)
 //      is not one.
-//      Rule 6 counts edits made through bash too (a redirect, a heredoc
-//      into a file, sed -i, tee, mv, cp, a script that opens a file for
-//      writing), to a path that is not a test, a document, a temp file or a
-//      command's output (.log, .json and the like, or no extension):
-//      Inkling changes files almost only that way (26 write and 17 edit calls
-//      against 5,987 bash calls), so the rule saw next to none of its edits.
-//      A script that rewrites a source file is an edit, not a run of the code,
-//      unless the same command runs something after it; a shell write followed
-//      by a run in the same call counts as run.
-//      Rule 5 counts edit and write calls only: counted through bash it reminded
-//      25 of 58 one-function sessions that had run a check after every change
-//      (a scratch file cannot be told from source, nor the model's own check
-//      from a test run).
+//      Rules 5 and 6 count edit and write calls only, not edits made through
+//      bash: counted there, rule 5 reminded 25 of 58 one-function sessions that
+//      had run a check after every change (a scratch file cannot be told from
+//      source, nor the model's own check from a test run), and rule 6 gave a
+//      false "no code has been executed" in a real session.
 //   7. only runs of the tests count (a test runner, or a file named like a test):
 //      failure counts printed by the model's own probe or fuzz scripts are neither
 //      a passing nor a failing test run; in wave 13 a fuzzer's "fails: 16" was read
@@ -6220,43 +6203,29 @@ pi_write_agentguard_extension() {
 //      calls in between do not break the loop: an Inkling 2 Mini subagent alternated
 //      two greps of one log, both answering "DONE itemsMatching", 213 times in 2
 //      minutes until killed. Polling whose output changes is not a loop. 0 turns a step off.
+//      Three fixes keep the rule from firing on work that is not a loop:
 //      - a file change is an edit or write, or a bash call that is not read-only
 //        (read-only: only grep, rg, cat, ls, sed without -i, head, tail, wc, find
 //        without -delete/-exec, git log/status/diff/show/branch, echo, pwd, stat,
-//        file, which and the like, with no output redirected into a file). Anything
-//        else may have written (when unsure it counts as a write, which only starts
-//        the counts again): bash is how Inkling changes files, so the rule saw a
-//        rerun after a sed -i or a heredoc rewrite as "no file changed".
-//      - an image in a result is compared by its data: every image read came
-//        back as the same text ("Read image file [image/png]"), so render, read,
+//        file, which and the like, with no output redirected into a file; when
+//        unsure it counts as a write, which only starts the counts again). Inkling
+//        edits through bash (26 write and 17 edit calls against 5,987 bash calls),
+//        so a rerun after a sed -i or a heredoc rewrite looked like "no file changed".
+//      - an image in a result is compared by a hash of its data: every image read
+//        returns the same text ("Read image file [image/png]"), so render, read,
 //        tweak, render again, read again looked like a loop.
 //      - a count goes on only while the last identical result is among the last
-//        20 results, and loop state is cleared on compaction (the earlier result
-//        is no longer in the context) and on a new prompt.
-//      - after 8 blocked calls within one prompt the run is aborted too: rotating
-//        between variants of a call resets "in a row" and dodged the abort.
-//  10. silent autopilot: LETS_CODE_AUTOPILOT_TURNS turns in a row (default 30; 0 or
-//      off disables it) that call tools with no thinking text and no visible text,
-//      at a thinking level other than off, get a note on that turn's last tool
-//      result: state in two lines what is established and what is left, then write
-//      the deliverable or finish. Repeated every 40 more such turns; a subagent is
-//      asked at its 3rd note to finish with its report. Base Inkling sessions ran
-//      506-568 bare turns out of 553-610 and never wrote the deliverable; healthy
-//      sessions never exceeded 23 bare turns in a row.
-//  11. whole-disk scans: a bash call that runs find, grep -r or rg with a search
-//      root of /, ~, $HOME or the home directory itself (not a directory under it)
-//      is blocked with a one-line reason, unless the call sets its own timeout
-//      (LETS_CODE_DISK_SCAN, on by default; 0 or off disables it). Of 18 such
-//      commands 10 ran 135-2399 s.
+//        20 results, and loop state is cleared on compaction and on a new prompt:
+//        in a long session the earlier result is far back or no longer in the
+//        context, and running the call again is not a loop.
 // Per-task state (tests passing, the wrap-up, the caps of rules 2, 5 and 6, loop
-// counts, the notes of rule 10) starts again with each prompt: it was per session, so a second task in
+// counts) starts again with each prompt: it was per session, so a second task in
 // the same session ran with the first one's caps spent.
 // Apart from that prompt section, nothing is added unless a rule acts.
 // LETS_CODE_AGENT_GUARD_LOG=<file> appends one JSON line per guard action.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
 
 const ACTIVE = process.env.LETS_CODE_AGENT_GUARD_ON === "1";
 const OFF_WORDS = ["0", "off", "false", "no"];
@@ -6271,21 +6240,12 @@ const FIRM_STOP = ["1", "on", "true", "yes"].includes((process.env.LETS_CODE_FIR
 const WRAP_MS = Math.max(1, Number(process.env.LETS_CODE_WRAP_MINUTES) || 5) * 60_000;
 const LOG = lcwNative(process.env.LETS_CODE_AGENT_GUARD_LOG ?? "");
 // the loop rule (9): note at LOOP_NUDGE identical results, block from LOOP_STOP, abort after LOOP_ABORT blocks
-// in a row or LOOP_ABORT_TOTAL in one prompt; a count goes on while the last identical result is among the last LOOP_RECENT
+// in a row; a count goes on while the last identical result is among the last LOOP_RECENT
 const loopKnob = (v: string | undefined, dflt: number) => { const r = (v ?? "").trim().toLowerCase(); return OFF_WORDS.includes(r) ? 0 : Math.max(1, Math.floor(Number(r)) || dflt); };
 const LOOP_NUDGE = loopKnob(process.env.LETS_CODE_LOOP_NUDGE, 2);
 const LOOP_STOP = loopKnob(process.env.LETS_CODE_LOOP_STOP, 2);
 const LOOP_ABORT = 3;
-const LOOP_ABORT_TOTAL = 8;
 const LOOP_RECENT = 20;
-// silent autopilot (10): a note after AUTOPILOT_TURNS bare turns in a row, again every AUTOPILOT_AGAIN more;
-// a subagent's AUTOPILOT_FINISH-th note asks for its report
-const AUTOPILOT_TURNS = loopKnob(process.env.LETS_CODE_AUTOPILOT_TURNS, 30);
-const AUTOPILOT_AGAIN = 40;
-const AUTOPILOT_FINISH = 3;
-const SUBAGENT = Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0;
-// whole-disk scans (11) are blocked unless this is off
-const DISK_SCAN = !OFF_WORDS.includes((process.env.LETS_CODE_DISK_SCAN ?? "").trim().toLowerCase());
 const MAX_LENGTH_NUDGES = 3;
 const TEST_REMIND_EDITS = 3;
 const MAX_TEST_REMINDERS = 5;
@@ -6299,8 +6259,6 @@ const FAILURE_RE = /\b(FAIL(ED)?|MISMATCH|AssertionError|SyntaxError|Indentation
 const TEST_PATH_RE = /(^|[\/_.-])tests?([\/_.-]|$)/i;
 // documentation or text files: editing them is not a source change the verify nudge should chase
 const NONCODE_RE = /\.(md|markdown|rst|txt|org|adoc|tex|csv)$/i;
-// what a command writes as its output or keeps as data: a bash redirect into one is not a source edit
-const OUTPUT_RE = /\.(log|out|err|json|jsonl|ndjson|tsv|xml|png|jpe?g|gif|webp|pdf|zip|tar|gz|tgz|bak|orig|tmp|pid|lock|patch|diff|dat|bin|db|sqlite3?|pyc|map)$/i;
 // a bash command that runs a test file or test runner (not an ad-hoc heredoc check)
 // what counts as running the tests: a test runner, or a file named like a test
 export const TEST_RUN_RE = /(\bpytest\b|-m\s+(unittest|pytest)\b|\b[\w\/.-]*test[\w.-]*\.(py|[cm]?[jt]s|go|rb|sh)\b|\b(npm|yarn|pnpm|bun|deno|go|cargo|dotnet|mvn|gradle|mix|swift)\s+(run\s+)?test\b|\bmake\s+(test|check)\b|\b(jest|vitest|mocha|rspec|tox|nox|ctest|phpunit)\b|\bnode\s+--test\b|\b[\w\/.-]*\.(test|spec)\.[cm]?[jt]sx?\b)/i;
@@ -6316,7 +6274,6 @@ const PROMPT_SECTION = [
 	...(BASH_TIMEOUT > 0 ? [`- bash calls without a timeout are stopped after ${BASH_TIMEOUT}s; pass \`timeout\` for long builds, test suites or installs.`] : []),
 ].join("\n");
 const TIMEOUT_HINT = `[lets-code] Stopped by the ${BASH_TIMEOUT}s default timeout; rerun with a larger \`timeout\` if it needs longer.`;
-const SCAN_HINT = "[lets-code] This command searched the whole disk or home directory, which takes minutes. Do not raise the timeout: search the project or a named directory instead.";
 const TEST_TEXT =
 	"[lets-code] You have changed the source several times since your last test run. " +
 	"Run your tests now, before making further changes.";
@@ -6335,11 +6292,6 @@ const loopNote = (n: number) =>
 const loopBlock = (n: number) =>
 	`lets-code loop guard: this exact call already returned the same result ${n} times with no file changed; it is not run again. ` +
 	"Act on that result: change the code, run a different check, or finish with a summary. If you are waiting for something, wait in one call (sleep) or check another signal.";
-const DISK_SCAN_TEXT = "lets-code: searching the whole disk or home directory takes minutes; search the project or a named directory instead.";
-const autopilotNote = (n: number, finish: boolean) =>
-	`lets-code: you have run ${n} tool calls without stating your reasoning. ` +
-	(finish ? "Finish with your report now: state what you have established and what is left."
-		: "State in two lines what you have established and what is left, then write the deliverable or finish.");
 const LOOP_ABORT_TEXT = "lets-code loop guard: the model kept repeating calls that return the same result; the run is stopped.";
 const STOP_AFTER_TURNS = 6;
 const STOP_AFTER_MS = 4 * 60_000;
@@ -6350,14 +6302,14 @@ const FAILED_CHECK_TEXT =
 	"[lets-code] You are about to finish, but the last command you executed reported a failure. " +
 	"Fix it, or rerun to show it is resolved, before finishing.";
 
-// --- reading a bash command (the loop rule's file changes, the source-edit rules, the disk-scan rule)
+// --- reading a bash command: the loop rule's file changes
 type Seg = { words: string[]; redirects: string[] };
 /** A bash command as simple commands: their words (unquoted) and the files they redirect output into.
  * `unsure` is set for what this cannot follow (command substitution, a heredoc). Heredoc bodies are skipped. */
-export function shellSegments(command: string): { segs: Seg[]; unsure: boolean; bodies: string } {
+export function shellSegments(command: string): { segs: Seg[]; unsure: boolean } {
 	const segs: Seg[] = [];
 	let seg: Seg = { words: [], redirects: [] };
-	let unsure = false, bodies = "", word = "", has = false, redirect = false;
+	let unsure = false, word = "", has = false, redirect = false;
 	const pending: string[] = [];   // heredoc delimiters whose body starts at the next newline
 	const endWord = () => {
 		if (has) { (redirect ? seg.redirects : seg.words).push(word); redirect = false; }
@@ -6394,7 +6346,6 @@ export function shellSegments(command: string): { segs: Seg[]; unsure: boolean; 
 				const rest = s.slice(i + 1);
 				const m = new RegExp(`^[ \\t]*${delim.replace(/[.\\-]/g, "\\$&")}[ \\t]*$`, "m").exec(rest);
 				const end = m ? m.index + m[0].length : rest.length;
-				bodies += rest.slice(0, end) + "\n";
 				i += end + (m ? 1 : 0);
 			}
 			continue;
@@ -6414,14 +6365,13 @@ export function shellSegments(command: string): { segs: Seg[]; unsure: boolean; 
 		word += c; has = true;
 	}
 	endSeg();
-	return { segs, unsure, bodies };
+	return { segs, unsure };
 }
 
 // commands that only read: a call made of these alone changes no file
 const READ_ONLY = new Set(["grep", "egrep", "fgrep", "rg", "cat", "ls", "head", "tail", "wc", "find", "echo", "printf", "pwd", "stat", "file", "which", "sed", "git", "cd", "sort", "uniq", "cut", "tr", "nl", "du", "tree", "basename", "dirname", "realpath", "date", "sleep", "true", "diff", "test", "["]);
 const GIT_READ = new Set(["log", "status", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "grep"]);
 const FIND_WRITES = new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]);
-const SCRIPT_RE = /^(python[\d.]*|py|node|bun|deno|ruby|perl)(\.exe)?$/;
 const realFile = (p: string) => p !== "" && !/^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/.test(p);
 function readOnlySeg(w: string[]): boolean {
 	const cmd = w[0], args = w.slice(1);
@@ -6441,75 +6391,10 @@ function readOnlySeg(w: string[]): boolean {
 	}
 	return true;
 }
-/** What a bash command may change: null when it only reads; otherwise the files it names as written
- * (`paths`: redirects, sed -i, tee, mv, cp) and those a script inside it opens for writing (`inner`).
- * Conservative: anything not known to be read-only counts as a write, with no path if none is named. */
-export function bashWrites(command: string): { paths: string[]; inner: string[] } | null {
-	const { segs, unsure, bodies } = shellSegments(command);
-	const paths: string[] = [];
-	let write = unsure, script = false;
-	for (const seg of segs) {
-		const out = seg.redirects.filter(realFile);
-		paths.push(...out);
-		if (out.length || (seg.words.length && !readOnlySeg(seg.words))) write = true;
-		const [cmd, ...args] = seg.words;
-		if (SCRIPT_RE.test(cmd ?? "")) script = true;
-		const plain = args.filter((a) => a !== "" && !a.startsWith("-"));
-		if (cmd === "sed" && args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith("--in-place"))) paths.push(...(args.some((a) => /^-[a-zA-Z]*[ef]$/.test(a)) ? plain : plain.slice(1)).filter((a) => /\.\w+$|\//.test(a) && !/^s?[\/|#,]/.test(a)));
-		else if (cmd === "tee") paths.push(...plain.filter(realFile));
-		else if ((cmd === "mv" || cmd === "cp") && plain.length > 1) paths.push(plain[plain.length - 1]);
-	}
-	if (!write) return null;
-	// a script that rewrites a file: open("x", "w"), Path("x").write_text(, writeFileSync("x"
-	const inner: string[] = [];
-	const src = script ? bodies + "\n" + command : "";
-	for (const m of src.matchAll(/\bopen\(\s*['"]([^'"\n]+)['"]\s*,\s*['"][wax]|['"]([^'"\n]+)['"]\s*\)\s*\.write_(?:text|bytes)\(|\b(?:writeFileSync|appendFileSync|writeFile)\(\s*['"`]([^'"`\n]+)['"`]/g)) inner.push(m[1] ?? m[2] ?? m[3]);
-	return { paths, inner: [...new Set(inner)] };
-}
-
-const RUNNER_RE = /^((python[\d.]*|py|pytest|node|npm|npx|pnpm|yarn|bun|deno|go|cargo|make|ruby|rspec|java|mvn|gradle|dotnet|php|perl|bash|sh|pwsh)(\.exe)?|\.[\/\\].+)$/;
-/** True when a command runs something after its first script interpreter call (the rewrite): that later run saw the edit. */
-export function runsAfterScript(command: string): boolean {
-	const { segs } = shellSegments(command);
-	const first = segs.findIndex((g) => SCRIPT_RE.test(g.words[0] ?? ""));
-	return first >= 0 && segs.slice(first + 1).some((g) => RUNNER_RE.test(g.words[0] ?? ""));
-}
-
-const TMP_DIRS = [...new Set(["/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders", tmpdir(), process.env.TMPDIR ?? ""].map((p) => p.replace(/[\\/]+$/, "")).filter(Boolean))];
-/** True for a path in a temp directory: scratch files are not the project's source. */
-export const inTmp = (p: string): boolean => /^\$\{?TMPDIR\b/.test(p) || TMP_DIRS.some((t) => p === t || p.startsWith(t + "/") || p.startsWith(t + "\\"));
-
-const slashed = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
-const HOME = slashed(homedir());
-// Windows: the home is C:\Users\x. A command may write it with either slash, and an unquoted or
-// double-quoted backslash is eaten by the shell reader, so the path is also compared without separators.
-const HOME_FLAT = /\\/.test(homedir()) ? HOME.replace(/\//g, "") : "";
-/** True for a search root that is the whole disk or the home directory itself (not a directory under it). */
-const wholeDisk = (p: string): boolean => {
-	const r = p.length > 1 ? slashed(p) : p;
-	if (r === "" || r === "/" || r === "~" || r === "$HOME" || r === "${HOME}" || r === HOME || /^[A-Za-z]:$/.test(r)) return true;
-	return HOME_FLAT !== "" && r.replace(/\//g, "") === HOME_FLAT;
-};
-/** True when a bash command runs find, grep -r or rg over the whole disk or the home directory. */
-export function diskScan(command: string): boolean {
-	for (const { words } of shellSegments(command).segs) {
-		let w = words;
-		while (w[0] === "sudo" || w[0] === "time" || w[0] === "nice" || w[0] === "command") w = w.slice(1);
-		const [cmd, ...args] = w;
-		if (cmd === "find") {
-			// the roots come first, before the expression
-			for (const a of args) {
-				if (a === "-H" || a === "-L" || a === "-P") continue;
-				if (/^[-(!]/.test(a)) break;
-				if (wholeDisk(a)) return true;
-			}
-		} else if (cmd === "rg" || ((cmd === "grep" || cmd === "egrep" || cmd === "fgrep") && args.some((a) => /^-[a-zA-Z]*[rR]/.test(a) || a === "--recursive" || a === "--dereference-recursive"))) {
-			// the first plain word is the pattern (unless -e or -f gave it), the rest are where to search
-			const plain = args.filter((a) => !a.startsWith("-"));
-			if ((args.some((a) => /^-[a-zA-Z]*[ef]$/.test(a) || a === "--regexp" || a === "--file") ? plain : plain.slice(1)).some(wholeDisk)) return true;
-		}
-	}
-	return false;
+/** True when a bash command may change a file: anything not known to be read-only, or with output redirected into a file. */
+export function bashWrites(command: string): boolean {
+	const { segs, unsure } = shellSegments(command);
+	return unsure || segs.some((seg) => seg.redirects.some(realFile) || (seg.words.length > 0 && !readOnlySeg(seg.words)));
 }
 
 /** Failing-test count reported by a test-like tool output: 0 = all passed, null = not a test run.
@@ -6628,23 +6513,11 @@ export class Detector {
 				this.lastSourceEdit = this.seq;
 			}
 		}
-		// bash is how most files change: a call that is not read-only may have changed one (the loop rule),
-		// and one that names a source file as written is a source edit like edit and write (rules 5 and 6)
-		const w = name === "bash" ? bashWrites(cmd) : null;
-		// (not what a command writes as its output: `> run.log`, `> result.json`, a file with no extension)
-		const isSource = (p: string) => !inTmp(p) && !TEST_PATH_RE.test(p) && !NONCODE_RE.test(p) && /\.\w+$/.test(p) && !OUTPUT_RE.test(p);
-		// a script that rewrote source ran, but not the code it wrote; a run after it in the same command did
-		// (`python3 - <<EOF ...rewrite... EOF` then `node tiles.ts && <the check>`: told "no code has been executed")
-		const scripted = !!w && !testRun && w.inner.some(isSource) && !runsAfterScript(cmd);
-		this.wrote = !!w;
-		if (w) {
-			this.mutations++;
-			if ([...w.paths, ...w.inner].some((p) => !inTmp(p))) this.lastOkEdit = this.seq;
-			// rule 6 only. The test reminder (rule 5) counts edit and write calls alone: a scratch file cannot be
-			// told from source, nor the model's own check from a test run, and counting bash edits reminded
-			// 25 of 58 one-function sessions that had run a check after every change (cards/b2, 2026-12-04).
-			if (w.paths.some(isSource) || w.inner.some(isSource)) this.lastSourceEdit = this.seq;
-		}
+		// the loop rule only: bash is how most files change, so a call that is not read-only may have changed one.
+		// The test reminder (5) and the finish check (6) count edit and write calls alone: a scratch file cannot be
+		// told from source, nor the model's own check from a test run (cards/b2, 2026-12-04).
+		this.wrote = name === "bash" && bashWrites(cmd);
+		if (this.wrote) this.mutations++;
 		const executed = name === "bash" && (command !== undefined ? EXEC_RE.test(command) : this.pendingExec);
 		if (executed) {
 			// a failure marker counts from a test run or a command that exited non-zero: "FAIL" in the
@@ -6661,7 +6534,7 @@ export class Detector {
 			this.passing = failing === 0;
 			this.editsSinceTest = 0;
 		}
-		if (executed && !scripted) this.lastExec = this.seq;
+		if (executed) this.lastExec = this.seq;
 		return failing;
 	}
 	turnEnd(): void {
@@ -6707,15 +6580,10 @@ export default function (pi: ExtensionAPI) {
 	let testReminders = 0;
 	let verifyNudges = 0;
 	// the loop rule (9): the signature of each call in flight (a batch may call several before any result),
-	// the calls this guard blocked, and how many: in a row, and since the prompt
+	// the calls this guard blocked, and how many in a row
 	const loopSigs = new Map<string, string>();
 	const blocked = new Set<string>();
 	let loopBlocks = 0;
-	let loopTotal = 0;
-	// silent autopilot (10): bare turns in a row, notes given since the prompt, and the note waiting for its tool result
-	let bare = 0;
-	let bareNotes = 0;
-	let bareNote: { id: string; text: string } | null = null;
 	const msg = (content: string) => ({ type: "custom_message" as const, customType: "lets-code-agent-guard", content, display: true });
 	const log = (event: string, detail: Record<string, unknown> = {}) => {
 		if (!LOG) return;
@@ -6736,9 +6604,7 @@ export default function (pi: ExtensionAPI) {
 		wrapNudged = stopNudged = false;
 		wrapTurn = -1;
 		lengthNudges = testReminders = verifyNudges = 0;
-		loopBlocks = loopTotal = 0;
-		bare = bareNotes = 0;
-		bareNote = null;
+		loopBlocks = 0;
 	};
 	// typed or sent to this session (also while it is working); what an extension sends is not the person's prompt
 	pi.on("input", async (event: any) => {
@@ -6783,21 +6649,14 @@ export default function (pi: ExtensionAPI) {
 		const seen = d.loopCount(sig);
 		if (LOOP_STOP > 0 && seen >= LOOP_STOP) {
 			loopBlocks++;
-			loopTotal++;
 			blocked.add(id);
-			log("loop-block", { tool: event.toolName, count: seen, blocks: loopBlocks, total: loopTotal });
-			if (loopBlocks >= LOOP_ABORT || loopTotal >= LOOP_ABORT_TOTAL) {
-				log("loop-abort", { tool: event.toolName, count: seen, blocks: loopBlocks, total: loopTotal });
+			log("loop-block", { tool: event.toolName, count: seen, blocks: loopBlocks });
+			if (loopBlocks >= LOOP_ABORT) {
+				log("loop-abort", { tool: event.toolName, count: seen, blocks: loopBlocks });
 				if (ctx?.hasUI && ctx.ui) ctx.ui.notify(LOOP_ABORT_TEXT, "warning"); else console.error(`[lets-code] ${LOOP_ABORT_TEXT}`);
 				try { ctx?.abort?.(); } catch {}
 			}
 			return { block: true, reason: loopBlock(seen) };
-		}
-		// whole-disk scans (11): minutes of find or grep over / or the home directory; a call with its own timeout has said how long it may take
-		if (DISK_SCAN && event.toolName === "bash" && event.input?.timeout == null && diskScan(String(event.input?.command ?? ""))) {
-			blocked.add(id);
-			log("disk-scan-block", { command: String(event.input.command).slice(0, 200) });
-			return { block: true, reason: DISK_SCAN_TEXT };
 		}
 		loopSigs.set(id, sig);
 		d.toolCall(event.toolName, event.input);
@@ -6811,22 +6670,15 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_result", async (event: any) => {
 		if (event.parentToolCallId) return undefined;
 		const id = String(event.toolCallId);
-		// silent autopilot (10): the note rides on the last tool result of the bare turn that earned it
-		const note = bareNote && bareNote.id === id ? bareNote.text : "";
-		if (note) bareNote = null;
-		const noted = (r: { content: any[] } | undefined) =>
-			note ? { content: [...(r ? r.content : Array.isArray(event.content) ? event.content : []), { type: "text", text: "\n" + note }] } : r;
 		// our own block coming back: not a result of the call, and nothing ran
-		if (blocked.delete(id)) return noted(undefined);
+		if (blocked.delete(id)) return undefined;
 		const text = textOf(event.content);
 		const command = event.toolName === "bash" && typeof event.input?.command === "string" ? (event.input.command as string) : undefined;
 		const ours = timedByUs.delete(id);
 		const timedOut = event.toolName === "bash" && /timed out/i.test(text);
 		if (timedOut) log("bash-timeout", { byDefault: ours });
-		// pi's bash tool says "no default timeout", so the model would not know the stop was ours; a search of the
-		// whole disk is told to narrow down instead, whoever set the timeout: more time is not what it needs
-		const stopped = event.toolName === "bash" && /Command timed out after \d+ seconds/.test(text);
-		const hint = stopped && diskScan(command ?? d.lastCommand) ? SCAN_HINT : stopped && ours ? TIMEOUT_HINT : "";
+		// pi's bash tool says "no default timeout", so the model would not know the stop was ours
+		const hint = ours && /Command timed out after \d+ seconds/.test(text) ? TIMEOUT_HINT : "";
 		let out = hint ? { content: [...(Array.isArray(event.content) ? event.content : []), { type: "text", text: "\n" + hint }] } : undefined;
 		const failing = d.toolResult(event.toolName, !!event.isError, text, String(event.input?.path ?? ""), command);
 		if (failing !== null) log("tests", { failing });
@@ -6842,30 +6694,11 @@ export default function (pi: ExtensionAPI) {
 				out = { content: [...base, { type: "text", text: "\n" + loopNote(count) }] };
 			}
 		}
-		return noted(out);
-	});
-
-	// silent autopilot (10): an assistant message is complete before its tools run, so a note can ride on their results
-	pi.on("message_end", async (event: any) => {
-		const m = event?.message ?? {};
-		if (AUTOPILOT_TURNS <= 0 || m.role !== "assistant") return undefined;
-		const content = Array.isArray(m.content) ? m.content : [];
-		const calls = content.filter((c: any) => c && c.type === "toolCall");
-		const said = content.some((c: any) => c && ((c.type === "text" && String(c.text ?? "").trim()) || (c.type === "thinking" && (String(c.thinking ?? "").trim() || c.redacted))));
-		// at off there is no reasoning to state: silence is what was asked for
-		if (!calls.length || said || pi.getThinkingLevel() === "off") { bare = 0; return undefined; }
-		bare++;
-		if (bare < AUTOPILOT_TURNS || (bare - AUTOPILOT_TURNS) % AUTOPILOT_AGAIN !== 0) return undefined;
-		bareNotes++;
-		const finish = SUBAGENT && bareNotes >= AUTOPILOT_FINISH;
-		log("autopilot-note", { bare, n: bareNotes, finish });
-		bareNote = { id: String(calls[calls.length - 1].id), text: autopilotNote(bare, finish) };
-		return undefined;
+		return out;
 	});
 
 	pi.on("turn_end", async (event: any) => {
 		d.turnEnd();
-		bareNote = null;   // its tool result never came (the call was dropped): the next due turn gets its own
 		const m = event.message ?? {};
 		const content = Array.isArray(m.content) ? m.content : [];
 		const madeToolCall = content.some((c: any) => c && c.type === "toolCall");

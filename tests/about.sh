@@ -23,9 +23,39 @@ j = s.find("\n# ----------------------------------------------------------------
 if i < 0 or j < 0: sys.exit("cannot find the about section in lets-code")
 open(sys.argv[2], "w", encoding="utf-8", newline="\n").write(s[i:j] + "\n")
 PY
+# the agent files of a machine: a built-in expert with its team, a team-only one, the user's own expert, a starter agent,
+# and one for another platform; the tester is enabled
+mkdir -p "${d}/pi/agents"
+agent() { printf -- '---\n%s\n---\nbody\n' "$2" > "${d}/pi/agents/$1.md"; }
+agent tester "# Written by lets-code (tester); regenerated on launch.
+name: tester
+description: Software testing of any kind with QA discipline
+team: ui-tester, api-tester
+expert: true"
+agent ui-tester "# Written by lets-code (ui-tester); regenerated on launch.
+name: ui-tester
+description: Browser and mobile UI testing
+expert: true
+route: false"
+agent developer "# Written by lets-code (developer); regenerated on launch.
+name: developer
+description: Implements a ticket from its acceptance criteria.
+expert: true
+route: false"
+agent config-doctor "name: config-doctor
+description: Converts and validates config files
+expert: true"
+agent scout "name: scout
+description: Fast read-only recon of a codebase"
+agent phone "# Written by lets-code (termux-device); regenerated on launch.
+name: termux-device
+description: Phone tasks on this Android device
+platform: android
+expert: true"
+printf '{"experts":{"tester":true}}' > "${d}/pi/lets-code-state.json"
 session() {  # session facts|news|json: a launch that decided this
     (
-        CONFIG_DIR="${d}/cfg/lets-code"; CONFIG_FILE="${CONFIG_DIR}/config"; LETS_CODE_VERSION="main-bbbbbbb"
+        CONFIG_DIR="${d}/cfg/lets-code"; CONFIG_FILE="${CONFIG_DIR}/config"; LETS_CODE_VERSION="main-bbbbbbb"; PI_AGENT_DIR="${d}/pi"
         native_path() { printf '%s\n' "$1"; }; lc_remembered() { :; }; log() { echo "$1"; }
         . "${d}/about.sh"
         LC_ACTIVE="backend git-guard agent-guard disposable-thinking compaction-fit image-limit grounding session-tag footer mandate subagents experts factory core-memory sessions about"
@@ -39,7 +69,7 @@ session() {  # session facts|news|json: a launch that decided this
     )
 }
 f="$(session facts)"
-has "facts: lets-code and its version" "${f}" "lets-code main-bbbbbbb: one bash script that launches the pi coding agent (pi 1.0.3)"
+has "facts: lets-code and its version" "${f}" "lets-code main-bbbbbbb is the pi coding agent (pi 1.0.3) set up for a model on your own server, with what lets-code ships on top of pi"
 has "facts: the served model and the real one behind it" "${f}" "- model qwen3.8-27b (the model behind that served name: inkling-2-mini + inkling-pi) at llm.example:8000"
 has "facts: context, thinking, vision" "${f}" "- context 262k tokens, thinking medium, vision yes"
 on="$(printf '%s\n' "${f}" | sed -n '/^On in this session/,/^Off, available/p')"
@@ -58,7 +88,25 @@ hasnt "off: no git guard there" "${off}" "- git guard:"
 check "counts in the headings" "$(printf '%s\n' "${f}" | grep -cE '^(On in this session \(14\)|Off, available \(5\)):$')" 2
 hasnt "internal modules are not listed" "${f}" "software factory engine"
 has "outside a session: update" "${f}" "- lets-code update; lets-code update --snapshot:"
-check "every listed feature once" "$(printf '%s\n' "${f}" | grep -c '^- .*: .*\. ')" 19
+check "every listed feature once" "$(printf '%s\n' "${f}" | sed -n '/^Switches:$/,$p' | grep -c '^- .*: .*\. ')" 19
+# what lets-code ships, before the switches: it is not introduced as a launcher
+has "ships: more than a launcher" "${f}" "It is more than a launcher"
+has "ships: it changes pi too" "${f}" "It also changes how pi itself works"
+check "ships: the sections, in order" "$(printf '%s\n' "${f}" | grep -oE '^(What lets-code ships|Experts|Subagents|Working modes|Workflows|Hooks|What lets-code changes in how pi works|Customisation|Switches)' | tr '\n' '|')" "What lets-code ships|Experts|Subagents|Working modes|Workflows|Hooks|What lets-code changes in how pi works|Customisation|Switches|"
+has "experts: counted, with the enabled ones" "${f}" "Experts (3, 1 enabled here;"
+has "experts: a built-in one with its team, enabled" "${f}" "- tester: Software testing of any kind with QA discipline; its team: ui-tester (enabled)."
+has "experts: the user's own" "${f}" "- config-doctor (your own): Converts and validates config files (dormant until enabled with /experts)."
+has "experts: a stage that is on no team is listed" "${f}" "- developer: Implements a ticket from its acceptance criteria (dormant"
+hasnt "experts: a team-only one has no line of its own" "${f}" "- ui-tester:"
+hasnt "experts: another platform's is left out" "${f}" "termux-device"
+has "subagents: the agent files" "${f}" "Subagents (1 agent files; the subagent tool is on): scout (fast read-only recon of a codebase)."
+has "modes: the mandate's state" "${f}" "Working modes (policy enforced on every tool call, not a request in the prompt; an allowed call costs no tokens; the mandate is off here: --mandate or MANDATE=true turns it on; /plan works without it):"
+for m in plan ask auto orchestration yolo "your own"; do has "modes: ${m}" "${f}" "- ${m}: "; done
+has "workflows: the factory's pipeline" "${f}" "- software factory: a ticket goes through a pipeline in its own git worktree and branch"
+has "hooks: the user's" "${f}" "- your hooks: a project's Claude Code hooks (PreToolUse, PostToolUse"
+has "pi: thinking" "${f}" "- thinking sent back: pi sends every earlier turn's thinking with each request; here only the latest turn's goes back."
+has "pi: bash" "${f}" "- bash: pi's bash tool has no default timeout; here a call gets 300 seconds unless it sets its own."
+has "custom: how to write your own modes" "${f}" "Run \`lets-code mandate init\` for a project manifest."
 j="$(session json)"
 check "json: facts, news and the terms a question may name" "$(printf '%s' "${j}" | python3 -c '
 import json, sys
@@ -92,7 +140,7 @@ export XDG_CONFIG_HOME="${d}/cfg" PI_CODING_AGENT_DIR="${d}/pi"
 unset LETS_CODE_ABOUT_FACTS LETS_CODE_ABOUT LETS_CODE_ENDPOINTS LETS_CODE_MODEL LETS_CODE_SANDBOX LETS_CODE_GROUNDING LETS_CODE_GIT_GUARD LETS_CODE_MANDATE
 printf 'ENDPOINTS="https://llm.example http://10.0.0.2:8000"\nTOKEN="secret-token-x"\nSANDBOX=true\nGROUNDING=false\n' > "${d}/cfg/lets-code/config"
 o="$(bash "${src}" about 2>&1)" || { echo "FAIL  lets-code about exits $?"; fail=1; }
-has "cli: the version" "${o}" "lets-code dev: one bash script"
+has "cli: the version" "${o}" "lets-code dev is the pi coding agent"
 has "cli: no session, said so" "${o}" "No session here: this is what a launch would turn on"
 has "cli: the configured servers, without the scheme" "${o}" "- configured: llm.example, 10.0.0.2:8000, model discovered from the server"
 hasnt "cli: never the token" "${o}" "secret-token-x"

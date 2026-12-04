@@ -23,6 +23,8 @@ model on your own hardware:
   sends all of it; subagents follow the session's switch
 - modes and roles (`plan`, `auto`, `ask`, `orchestrator`, `yolo`) enforced
   on every tool call, with manifests per user and per project
+- asked who it is, it says what lets-code ships (experts and their teams, subagents, working modes,
+  workflows, hooks, customisations) and what it changes in how pi works, before the switches
 - `/plan` (and `ctrl+alt+p`) without the mandate too; a finished plan asks
   to execute, refine or stay, and executing returns to the previous mode;
   Claude Code hooks see a runtime switch to plan as `permission_mode: plan`.

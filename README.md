@@ -139,6 +139,7 @@ it, not a Claude Code clone. Where it stands:
 | 🧯 **Memory guard** | A RAM watcher warns at 85 % use. The guard (off by default, `/memguard on`) kills a process the session started that is over 40 % of RAM while more than 80 % is used, and processes it left behind; the agent is told why. Nothing else on the machine is touched. |
 | 🔍 **Grounding guard** | pi looks facts up with its tools instead of guessing them (file contents, paths, names, versions, config, command output), invents nothing and says what it could not verify. An empty grep is not proof that something is missing, and an action the system "accepted" is checked against a control that must fail. Overwriting an existing file it has not read is blocked once: read first, or write again. |
 | 🧭 **Backend facts** | The agent knows its backend (server, model, API, context, thinking, vision) without discovering it, at no cost until it needs it: a prompt about the backend adds a short section, or the first command probing it gets the facts in its result. The API key is never written out. |
+| 👋 **About** | Ask it who it is, what it can do, which guards are on, how to use one, or what the last update brought, and it answers from facts: lets-code's version, pi's, the served model and the real one behind that name, the server, context, thinking, and every feature that is on or off in this session with how to switch it. Nothing is in context until you ask. `/about` and `/about new` print the same without the model; `lets-code about` works outside a session. |
 | 🛟 **Git guard** (off by default: `/git-guard on`) | All work on a `pi/*` branch. `reset --hard`, force pushes and friends are refused. The tree is checkpointed before every tool call. |
 | 🧹 **Disposable thinking** (`/disposable-thinking off` turns it off) | pi sends every earlier turn's thinking back to the model with each request. Here only the latest turn keeps its thinking, so a long tool loop fills the context far slower. The session file keeps all of it. |
 | 🧭 **Agent guard** | Default bash timeout, a nudge to run tests after untested edits, a wrap-up hint once they pass, and a stop for a call that keeps returning the same result. |
@@ -179,6 +180,7 @@ lets-code --model other-id        # pin something for one launch
 lets-code --openrouter            # a saved preset (see Presets below)
 lets-code --claude                # Claude through Claude Code (see Claude below)
 lets-code update                  # latest release from npm (--snapshot: latest main)
+lets-code about                   # what lets-code is and what a launch turns on (--new: what the last update brought)
 lets-code --thinking-level low    # quieter model
 lets-code --git-guard             # the git guard for one launch (off by default; /git-guard in a session)
 lets-code --no-disposable-thinking  # send every turn's thinking back to the model, as pi does (/disposable-thinking in a session)
@@ -209,6 +211,7 @@ lets-code --no-disposable-thinking  # send every turn's thinking back to the mod
 | `--experts` / `--no-experts` | The `expert` tool (on by default, needs subagents; see [Experts](#experts)) |
 | `--core-memory` / `--no-core-memory` | The `memory` tool (on by default; see [Core memory](#core-memory)) |
 | `--sessions` / `--no-sessions` | The `message` tool and `/sessions` (on by default; see [Sessions and messages](#sessions-and-messages)) |
+| `--about` / `--no-about` | A prompt that asks about lets-code gets the facts (on by default; `/about` works either way; see [About and what's new](#about-and-whats-new)) |
 | `--claude-code` / `--no-claude-code` | The Claude Code adapter with your `~/.claude` too (`CLAUDE_CODE=all`) / off; by default it switches on by itself where needed (see [Claude Code projects](#claude-code-projects)) |
 | `--sandbox` / `--no-sandbox` | The OS sandbox for bash |
 | `--verbose` | Show each probe and the full launch detail (API, output cap, guards, session tag) |
@@ -391,6 +394,59 @@ pinned to the commit it was read at, and the download must parse as bash
 before it replaces the old file. A git checkout is left to `git pull`.
 Extensions and themes are rewritten on the next launch.
 
+Each update is recorded with what it changed (see
+[About and what's new](#about-and-whats-new)): `lets-code about --new`.
+
+</details>
+
+<details>
+<summary><b>About and what's new</b></summary>
+
+<a id="about-and-whats-new"></a>
+
+```bash
+lets-code about         # what lets-code is and what a launch here turns on
+lets-code about --new   # what the last updates brought
+```
+
+In a session, `/about` prints the facts of that session and `/about new`
+(or `/whats-new`) what the last updates brought. No model request is made.
+
+You can also just ask. A prompt about lets-code or the assistant itself
+("introduce yourself", "what can you do?", "which guards are on?", "how do I
+use the git guard?", "what is new in this version of lets-code?") gets the
+same facts as one hidden message of that turn, once per session, and the
+model answers from them. The detection is narrow on purpose: "what can this
+function do", "what's new in Python 3.13" and "introduce a helper" are work
+and get nothing. A phrasing it misses is what `/about` is for.
+`ABOUT=false` (or `--no-about`, `LETS_CODE_ABOUT=false`) turns the
+prompt-triggered part off; the commands stay.
+
+The facts are built at launch from what the launch decided: lets-code's
+version, pi's, the served model and the real model behind that name, the
+server's host, the context window, the thinking level, vision, then every
+feature that is on and every one that is available but off, one line each
+with what it does and how to switch it (slash command, flag or config key).
+The lines come from one table in the script, and a test fails when a
+feature has none. Outside a session nothing is probed: `lets-code about`
+lists what the config and environment would turn on, and names what only a
+launch decides.
+
+What's new comes from a record `lets-code update` writes after it replaced
+the script, in `~/.config/lets-code/updates.json`: the previous version, the
+new one, the date and the changes between them. For `update --snapshot`
+these are the titles of the pull requests merged between the two commits
+(GitHub's compare API, no token), for a release the changelog's sections
+down to the previous version. When the list cannot be fetched (offline, a
+rate limit, a previous version that names no commit) the record keeps the
+two versions and the reason, and that is what you are told; nothing is made
+up. The last five updates are kept. The record starts with the first update
+made by a version that has this feature.
+
+`LETS_CODE_ABOUT_LOG=<file>` appends one JSON line per prompt (what was
+asked for and what was given, never the prompt's words), to see why the
+facts did or did not go in.
+
 </details>
 
 <details>
@@ -420,6 +476,7 @@ Every key has an environment override, `LETS_CODE_<KEY>`, which wins.
 | `EXPERTS` | On by default (with subagents); `false` turns the `expert` tool off and lists no expert. Each expert is enabled in a session, not here (see [Experts](#experts)); `TERMUX=true` / `REA=true` from earlier versions are migrated once and then ignored. |
 | `CORE_MEMORY`, `CORE_MEMORY_HEADLINES` | On by default; `false` turns the `memory` tool off. `CORE_MEMORY_HEADLINES` (0..5, default 3) is how many of the newest entries a session starts with in its prompt; a subagent's session starts with none (see [Core memory](#core-memory)). |
 | `SESSIONS` | On by default; `false` turns the `message` tool and `/sessions` off (see [Sessions and messages](#sessions-and-messages)). |
+| `ABOUT` | On by default; `false` stops a prompt about lets-code from getting the facts. `/about` and `lets-code about` stay (see [About and what's new](#about-and-whats-new)). |
 | `SANDBOX` | `true` turns the feature on. |
 | `METRICS` | lets-code draws pi's footer in one style, in two sizes. Minimal (default): `↑222k ↓25k · 161.7 tok/s · 22.0%/262k (auto)`: tokens sent (cached included) and received, the session's generation speed with a small spinner while a response streams, context use. Full: the directory and branch with the model and thinking level on a first line, then the same line with the latest request's cache hit rate, cost, and the latest response's time to first token and output tokens (two lines that keep their height: `↑222k ↓25k · 22.0%/262k (auto) · cache 198k (86%) · $0.012` and `⠸ 161.7 tok/s · TTFT 1.0s · 2.7k out`; on a narrow terminal the cache shortens to its hit rate, then cost, cache, output and TTFT drop; TTFT is the time to the first token; a line too wide for the terminal breaks between parts onto a second line; only if two lines are not enough do cost, cache, output and TTFT drop, in that order). `true` starts in the full size; `/metrics` (or `/metrics on\|off`) switches inside pi, and the size picked there is remembered (`~/.pi/agent/lets-code-state.json`): later sessions start in it, ahead of `METRICS`; `--metrics` / `--no-metrics` / `LETS_CODE_METRICS` decide for one launch without changing it. tok/s counts from each response's first streamed token, so prompt processing is not in it. The footer follows the session on screen: in a subagent's session (`/subagents`) its numbers, model and thinking level are that subagent's own (the minimal size starts with its name and level, `scout • low · ↑10k ↓3.0k · …`), and back in the main session they are the main session's again. |
 

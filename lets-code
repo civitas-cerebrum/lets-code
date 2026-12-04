@@ -27,6 +27,12 @@
 #                                release published to npm
 #   lets-code update --snapshot  ... with the latest commit on main instead
 #   lets-code --version          print the version
+#   lets-code about              what lets-code is and what a launch turns on:
+#                                version, pi, each guard and feature on or off
+#                                with how to switch it (in a session: /about,
+#                                with the model, context and what is on there)
+#   lets-code about --new        what the last updates brought, as `update`
+#                                recorded them (in a session: /about new)
 #   lets-code mandate init       write a starter .pi/mandate.json (--global:
 #                                ~/.pi/agent/mandate.json)
 #   lets-code sessions           list the live lets-code sessions on this machine,
@@ -109,6 +115,9 @@
 #   lets-code --sessions | --no-sessions   sessions on/off (default on): the
 #                                message tool and /sessions, a local channel
 #                                between the sessions on this machine
+#   lets-code --about | --no-about   a prompt that asks about lets-code (who
+#                                are you, what can you do, what is new) gets
+#                                the facts (default on); /about works either way
 #   lets-code --verbose ...      show endpoint probing
 #
 # What it does at launch:
@@ -191,6 +200,14 @@
 #      Code token from `claude setup-token`) points a machine at another
 #      one's proxy instead (see claude-remote), so it needs no Claude Code of
 #      its own and starts nothing; its requests run on that token.
+#  12. about: a prompt about lets-code or the assistant itself (who are you,
+#      what can you do, which guards are on, how do I use the git guard)
+#      gets the facts of this launch as one hidden message of that turn:
+#      version, pi, the served model and the real one behind it, host,
+#      context, thinking, and each feature on or off with how to switch it;
+#      "what is new" gets what `lets-code update` recorded (the two versions
+#      and the changes between them, ~/.config/lets-code/updates.json).
+#      Nothing is in context until asked; ABOUT=false leaves /about only.
 #
 # Config: ~/.config/lets-code/config   (created by `lets-code setup`)
 # Presets: ~/.config/lets-code/presets/<name>   (`lets-code setup preset <name>`)
@@ -215,6 +232,7 @@
 #                LETS_CODE_CORE_MEMORY (true|false), LETS_CODE_CORE_MEMORY_HEADLINES (0..5, default 3)
 #                LETS_CODE_SESSIONS (true|false), LETS_CODE_SESSIONS_DIR (the registry and inboxes),
 #                LETS_CODE_SESSIONS_AUTOTURN (1: an idle session starts a turn on a message)
+#                LETS_CODE_ABOUT (true|false), LETS_CODE_ABOUT_LOG (<file>: one JSON line per prompt, what was asked and given)
 #                LETS_CODE_SESSION_TAG (true|false), LETS_CODE_METRICS (true|false), LETS_CODE_METRICS_LOG (<file>), LETS_CODE_AGENT_GUARD (true|false), LETS_CODE_GROUNDING (true|false), LETS_CODE_BASH_TIMEOUT (s, default 300, 0 = none),
 #                LETS_CODE_WRAP_TURNS (6, 0 = off), LETS_CODE_WRAP_MINUTES (5), LETS_CODE_FIRM_STOP (0|1), LETS_CODE_TEMPLATE_EFFORT (auto|neutral|off),
 #                LETS_CODE_LOOP_NUDGE (2), LETS_CODE_LOOP_STOP (2; 0 = off)
@@ -1066,7 +1084,7 @@ PY
 # feature off now stays inert, as each still checks its own switch. A
 # "lets-code" directory the user made (an extension there not written by
 # lets-code) is left alone and lets-code-ext is used instead.
-LC_EXT_FEATURES="agent-guard backend claude-code core-memory disposable-thinking footer git-guard grounding mandate memory-guard sandbox session-tag experts subagents thinking compaction-fit image-limit"
+LC_EXT_FEATURES="agent-guard backend claude-code core-memory disposable-thinking footer git-guard grounding mandate memory-guard sandbox session-tag experts subagents thinking compaction-fit image-limit about"
 LC_EXT_ROOT=""
 LC_ACTIVE=""    # the features whose module this launch wrote, i.e. the ones on
 lc_written() {  # lc_written <file>: true when lets-code wrote <file>
@@ -1355,7 +1373,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // pi's load order when they were separate extensions (alphabetical)
-export const FEATURES = ["agent-guard", "backend", "claude", "claude-code", "core-memory", "disposable-thinking", "footer", "git-guard", "grounding", "mandate", "memory-guard", "sandbox", "session-tag", "sessions", "experts", "factory", "subagents", "thinking", "compaction-fit", "image-limit"];
+export const FEATURES = ["agent-guard", "backend", "claude", "claude-code", "core-memory", "disposable-thinking", "footer", "git-guard", "grounding", "mandate", "memory-guard", "sandbox", "session-tag", "sessions", "experts", "factory", "subagents", "thinking", "compaction-fit", "image-limit", "about"];
 
 export function moduleFile(dir: string, name: string): string | undefined {
 	return [join(dir, `${name}.ts`), join(dir, name, "index.ts")].find((f) => existsSync(f));
@@ -2494,6 +2512,151 @@ export default function (pi: ExtensionAPI) {
 		if (section || told || event?.toolName !== "bash" || !probesBackend(event?.input?.command)) return undefined;
 		told = true;
 		return { content: [...(event.content ?? []), { type: "text", text: `\n[lets-code] ${text}` }] };
+	});
+}
+TS
+    chmod 644 "${tmp}"
+    if cmp -s "${tmp}" "${f}"; then rm -f "${tmp}"; else mv "${tmp}" "${f}"; fi
+}
+# About: what lets-code is, what is on in this session and what the last
+# update brought, for the person (/about, /about new, /whats-new: no model
+# involved) and for the model when a prompt asks about lets-code or the
+# assistant itself. The texts come from the launch (LETS_CODE_ABOUT_FACTS,
+# rendered by about_render from the feature table and the launch's
+# switches), so the module holds no description of its own. Nothing is in
+# context until asked. The prompt-triggered part is off with ABOUT=false
+# (LETS_CODE_ABOUT_ON unset); the commands stay. Rewritten when its content
+# changes.
+pi_write_about_extension() {
+    local dir f tmp
+    lc_ext_module about; dir="${LC_MOD_DIR}"; f="${LC_MOD_FILE}"
+    tmp="$(mktemp "${dir}/.about.XXXXXX")"
+    cat > "${tmp}" <<'TS'
+// Written by lets-code (about); regenerated on launch, edits are overwritten.
+// Active only in a pi launched by lets-code (LETS_CODE_ABOUT_FACTS set: the
+// facts and the update news as the launch rendered them, and the feature
+// names and slash commands a question may name).
+//   * /about prints the facts, /about new (or /whats-new) what the last
+//     update brought: to the person, no model request.
+//   * with LETS_CODE_ABOUT_ON=1 (the default; ABOUT=false turns it off), a
+//     prompt that asks about lets-code or the assistant itself (who are you,
+//     what can you do, which guards are on, how do I use the git guard,
+//     what is new in this version) gets the matching text as one hidden
+//     message of that turn, once per session (again after a compaction).
+//     Judged on the user's words with code removed, and narrowly: "what can
+//     this function do", "what's new in Python 3.13" and "introduce a
+//     helper" are work, not this. A phrasing it misses is what /about is for.
+// LETS_CODE_ABOUT_LOG=<file> appends one JSON line per prompt (what was
+// asked, whether the facts went in; never the prompt's words).
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { appendFileSync } from "node:fs";
+
+export interface About { facts: string; news: string; terms?: string[] }
+
+const strip = (p: string) => String(p ?? "").replace(/```[\s\S]*?(```|$)/g, " ").replace(/`[^`\n]*`/g, " ").replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, " ").trim();
+// lets-code by name, and not as a thing being worked on (lets-code's parser,
+// the lets-code script, lets-code/tests, "lets code it up")
+const LC = "lets[- ]?code(?!'s|[-/.\\w]| (?:script|repo|repository|source|sources|file|function|tests?|code|checkout|branch|pr|the|a|an|it|this|that|up|some|something)\\b)";
+const THINGS = "capabilities|features|abilities|skills|guards|commands|slash commands|extensions|experts";
+const SELF: RegExp[] = [
+	/\b(introduce|present) your ?self\b(?! (to|with) (the|this|that|our|my)\b)/i,
+	/\bwho (are|r) (you|u)\b/i,
+	/\bwhat (exactly )?are you(?= ?[?.!,]| ?$)/i,
+	/\bwhat are you (capable of|able to do)\b/i,
+	/\b(tell me|say) (more |a bit |a little |something )?about your ?self\b/i,
+	/\bwhat (all |else )?(can|could) you (all )?do(?! (about|with|to|if|when|so|on|for (this|that|the|it|my|our))\b)/i,
+	new RegExp(`\\b(what|which) (are|r) your (${THINGS})\\b`, "i"),
+	new RegExp(`\\b(what|which) (${THINGS}) (do you (have|support|offer|provide|know|come with)|have you got)\\b`, "i"),
+	new RegExp(`\\b(what|which) (${THINGS}) (are|r) (on|off|enabled|disabled|active|available|there|running|loaded)( (here|now|right now|in this session))? ?[?.!]*$`, "i"),
+	new RegExp(`\\b(list|show|tell)( me)? (all )?(of )?your (${THINGS})\\b`, "i"),
+	/\b(what|which) version (are|r) you\b/i,
+	new RegExp(`\\bwhat(?:'s| is| does| can| are)? ${LC}`, "i"),
+	new RegExp(`\\b(?:(?:tell me|know|learn|hear|talk|more|info|information|something) about|introduce|describe|explain|present) ${LC}`, "i"),
+	new RegExp(`\\b(what|which|list|show|tell|explain|describe)\\b.*\\blets[- ]?code(?:'s)? (${THINGS})\\b`, "i"),
+	new RegExp(`\\b(what|which|list|show|tell|explain|describe)\\b.*\\b(${THINGS}) (of|in|from) ${LC}`, "i"),
+	new RegExp(`\\b(what|which) version of ${LC}|\\b(what|which)(?: is|'s) lets[- ]?code'?s? version\\b`, "i"),
+	new RegExp(`\\b(does|can|could) ${LC} (have|support|offer|provide|do|include|come with)\\b`, "i"),
+];
+// a prompt that opens with a work order is work, whatever it names
+const WORK = /^(please |now |then |and )*(add|update|fix|write|edit|change|refactor|rename|create|implement|remove|delete|test|run|commit|merge|review|debug|build|make|move|port|bump)\b/i;
+const HOW = "how (?:do|can|could|should|would|to) (?:i |we |you |one )?(?:use|enable|disable|activate|start|stop|configure|set up|turn on|turn off|switch on|switch off|toggle)";
+const termsRe = (terms: string[]) => terms.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/ /g, "[- ]")).join("|");
+// about lets-code or the assistant itself; terms: the feature names and slash commands of the table
+export function asksAbout(prompt: string, terms: string[] = []): boolean {
+	const q = strip(prompt);
+	if (!q || q.length > 400 || WORK.test(q)) return false;   // a long prompt is a task
+	if (SELF.some((r) => r.test(q))) return true;
+	if (new RegExp(`\\b${HOW} .{0,40}\\b(?:in|with|of|for) ${LC}`, "i").test(q)) return true;
+	if (!terms.length) return false;
+	const T = `(?:${termsRe(terms)})(?![-\\w])`;
+	return new RegExp(`\\b${HOW} (?:the |a |an |your |its |lets[- ]?code's )?${T}`, "i").test(q)
+		|| new RegExp(`\\bhow (?:do|can|could|should|would) (?:i|we|you|one) (?:turn|switch) (?:the |your )?${T} (?:on|off)\\b`, "i").test(q)
+		|| new RegExp(`\\bwhat(?:'s| is| does| are) (?:the |a |your )?${T}(?: do| for| about| mean)? ?[?.!]*$`, "i").test(q);
+}
+// what an update of lets-code brought
+const NEW: RegExp[] = [
+	/^(so,? |and |hey,? |ok,? |okay,? |hi,? )?what(?:'s| is) new ?[?!.]*$/i,   // the whole prompt
+	new RegExp(`\\bwhat(?:'s| is| has| have| did)?(?: \\w+){0,3} (?:new|changed|change|different|added|improved)\\b.{0,40}\\b${LC}`, "i"),
+	new RegExp(`\\b${LC}\\b.{0,40}\\b(?:what(?:'s| is) new|whats new|what changed|changelog|release notes)(?: please)? ?[?!.]*$`, "i"),
+	new RegExp(`\\b(?:changelog|release notes|what'?s[- ]new|news|latest changes|recent changes) (?:of|for|in|from|to) ${LC}`, "i"),
+	/\bwhat(?:'s| is| has)?(?: \w+){0,2} (?:new|changed|different) (?:in|with|about) (?:you|yourself)\b/i,
+	/\bwhat(?:'s| is| has| have| did)?(?: \w+){0,3} (?:new|changed|change|different|added|improved) (?:in|with|since|after) (?:this|the new|the latest|the last|the current|your(?: new| latest| last| current)?) (?:version|update|release|upgrade) ?[?!.]*$/i,
+	/\bwhat (?:did|has|does) (?:the|this|that|your|the last|the latest|the new) (?:update|upgrade|new version|version) (?:bring|brought|change|changed|add|added|do|give|introduce|include)(?: \w+)? ?[?!.]*$/i,
+	/\bwhat(?:'s| is| has)? (?:new|changed) since (?:the|my|your) (?:last |latest )?(?:update|upgrade) ?[?!.]*$/i,
+];
+export function asksWhatsNew(prompt: string): boolean {
+	const q = strip(prompt);
+	return !!q && q.length <= 400 && !WORK.test(q) && NEW.some((r) => r.test(q));
+}
+
+// what the model is told with the text: who it is here, and to stay within the facts
+export const LEAD = {
+	facts: "The user asks about you or about lets-code. You are the model named below, working as a coding agent in pi, launched by lets-code. Answer from these facts (lets-code observed them at launch; a feature switched by a slash command since then may differ) and say so when something is not in them:",
+	news: "The user asks what changed in lets-code. This is all that is recorded; report it as it is (a change is recorded by its title only: do not describe what it does beyond that), and where no list of changes is recorded say that rather than guessing:",
+};
+
+export default function (pi: ExtensionAPI) {
+	let a: About;
+	try { a = JSON.parse(process.env.LETS_CODE_ABOUT_FACTS ?? ""); } catch { return; }
+	if (!a || typeof a !== "object" || typeof a.facts !== "string" || typeof a.news !== "string") return;
+	if (Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0) return;   // a subagent has a job, not a visitor
+	const terms = Array.isArray(a.terms) ? a.terms.filter((t) => typeof t === "string" && t) : [];
+
+	const print = (text: string, ctx: any) => (ctx?.hasUI && ctx.ui ? ctx.ui.notify(text, "info") : console.log(text));
+	const wantsNew = (args: string) => /^(new|news|whats-new|what's new|changes|--new)$/i.test(String(args ?? "").trim());
+	pi.registerCommand("about", {
+		description: "What lets-code is, the model and what is on in this session; /about new: what the last update brought",
+		getArgumentCompletions: (prefix: string) => ["new"].filter((v) => v.startsWith(prefix.trim())).map((v) => ({ value: v, label: v })),
+		handler: async (args: string, ctx: any) => {
+			const t = String(args ?? "").trim();
+			if (t && !wantsNew(t)) return print("usage: /about [new]", ctx);
+			print(t ? a.news : a.facts, ctx);
+		},
+	});
+	pi.registerCommand("whats-new", {
+		description: "What the last lets-code update brought (as /about new)",
+		handler: async (_args: string, ctx: any) => print(a.news, ctx),
+	});
+
+	if (process.env.LETS_CODE_ABOUT_ON !== "1") return;
+	// once in context per session; a compaction may have summarized it away
+	const told = { facts: false, news: false };
+	pi.on("session_compact", async () => { told.facts = told.news = false; });
+	const note = (asked: string[], injected: string[]) => {
+		const file = process.env.LETS_CODE_ABOUT_LOG;
+		if (!file) return;
+		try { appendFileSync(file, `${JSON.stringify({ at: new Date().toISOString(), asked, injected })}\n`); } catch { /* a debug aid only */ }
+	};
+	pi.on("before_agent_start", async (event: any) => {
+		const prompt = String(event?.prompt ?? "");
+		const asked: ("facts" | "news")[] = [];
+		if (asksWhatsNew(prompt)) asked.push("news");
+		if (asksAbout(prompt, terms)) asked.push("facts");
+		const give = asked.filter((k) => !told[k]);
+		note(asked, give);
+		if (!give.length) return undefined;
+		for (const k of give) told[k] = true;
+		return { message: { customType: "lets-code-about", content: give.map((k) => `[lets-code] ${LEAD[k]}\n${a[k]}`).join("\n\n"), display: false } };
 	});
 }
 TS
@@ -6793,7 +6956,7 @@ thinking_removed() {
 # that is a typo, and the error names the flag meant rather than letting
 # pi refuse it (or, for a --no-* flag, take it as a message). pi's own
 # flags are never questioned, so --models (an edit from --model) passes.
-LC_FLAGS="--url --model --context --output-cap --api --vision --no-vision --thinking-level --insecure --mem-guard --no-mem-guard --no-mem-watch --git-guard --no-git-guard --disposable-thinking --no-disposable-thinking --no-agent-guard --grounding --no-grounding --no-session-tag --metrics --no-metrics --metrics-log --mandate --orchestration --orchestrator --no-mandate --subagents --no-subagents --experts --no-experts --core-memory --no-core-memory --sessions --no-sessions --claude-code --no-claude-code --sandbox --no-sandbox --verbose --debug --help --version --preset --claude --harness"
+LC_FLAGS="--url --model --context --output-cap --api --vision --no-vision --thinking-level --insecure --mem-guard --no-mem-guard --no-mem-watch --git-guard --no-git-guard --disposable-thinking --no-disposable-thinking --no-agent-guard --grounding --no-grounding --no-session-tag --metrics --no-metrics --metrics-log --mandate --orchestration --orchestrator --no-mandate --subagents --no-subagents --experts --no-experts --core-memory --no-core-memory --sessions --no-sessions --about --no-about --claude-code --no-claude-code --sandbox --no-sandbox --verbose --debug --help --version --preset --claude --harness"
 PI_FLAGS="--provider --model --api-key --system-prompt --append-system-prompt --mode --print --continue --resume --session --session-id --fork --session-dir --no-session --name --models --no-tools --no-builtin-tools --tools --exclude-tools --thinking --extension --no-extensions --skill --no-skills --prompt-template --no-prompt-templates --theme --use-theme --no-themes --no-context-files --export --list-models --verbose --tui-mode --approve --no-approve --offline --help --version"
 flag_check() {
     local f="${1%%=*}" near=""
@@ -25171,6 +25334,275 @@ run_preset_setup() {  # run_preset_setup [<name>]
     exit 0
 }
 
+# ------------------------------------------------------------------- about
+# lets-code can say what it is: `lets-code about`, /about in a session, and
+# a prompt that asks (see pi_write_about_extension). The facts are built
+# here, by one renderer for all three, from what the launch decided (the
+# switches the banner counts) and from this table, the one place a feature
+# is described: key|group|name|what it does|how to use or switch it.
+# The key is the feature's module (FEATURES in the extension index; a test
+# fails when a module has no line here). Groups: guard and feature are
+# listed as on or off, cli is what works outside a session, internal is a
+# module with nothing of its own to say (never listed).
+about_table() {
+    cat <<'TABLE'
+agent-guard|guard|agent guard|gives bash calls a timeout, continues a reply the output limit cut off, reminds the model to run its tests after edits and stops a call that keeps repeating|on by default; AGENT_GUARD=false or --no-agent-guard turns it off
+grounding|guard|grounding guard|facts are looked up with tools instead of guessed, and a file is read before it is overwritten|on by default; GROUNDING=false or --no-grounding turns it off
+git-guard|guard|git guard|work happens on a pi/* branch, irreversible git commands (force push, reset --hard, branch -D) are refused, uncommitted work is checkpointed after each tool call|/git-guard on or off (remembered); --git-guard, GIT_GUARD=true
+memory-guard|guard|memory guard|kills a process this session started that eats the machine's RAM, and tells the model why (Linux and Windows); a RAM watcher suggests it at 85 % use|/memguard on or off; --mem-guard, MEM_GUARD=true
+mandate|feature|mandate (modes)|a role per session that says which tools, paths and commands are allowed, asked about or denied: plan, auto, ask, orchestration, yolo or your own|--mandate [<mode>] or MANDATE=true, then /mode switches; /plan (plan mode) works without it
+subagents|feature|subagents|a subagent tool that delegates to agent files in ~/.pi/agent/agents: one, several in parallel, or a chain, each its own pi on the same model and guards|on by default; SUBAGENTS=false or --no-subagents turns it off
+experts|feature|experts|an expert tool for subagents with their own knowledge (tester, reviewers, acceptance judge, developer, software factory, researcher, video, reverse engineer, expert builder), each dormant until enabled|/experts lists them, /experts enable <name>; EXPERTS=false or --no-experts turns the tool off
+factory|internal|software factory engine||
+core-memory|feature|core memory|a long-term memory per project and one across projects, which the model searches when it needs to and adds to|/memories; CORE_MEMORY=false or --no-core-memory turns it off
+sessions|feature|sessions|a message tool and /sessions: the sessions on this machine (Claude Code's too) can see and message each other|/sessions; lets-code sessions, lets-code message; SESSIONS=false or --no-sessions turns it off
+claude-code|feature|Claude Code adapter|a project set up for Claude Code works as it is: CLAUDE.md, skills, /commands, agents, hooks, permission rules, MCP servers, workflows|on by itself where the project's .claude has hooks or workflows; --claude-code or CLAUDE_CODE=all adds ~/.claude, CLAUDE_CODE=false turns it off
+claude|feature|Claude models|Claude (Haiku, Sonnet, Opus, Fable) through Claude Code on your Claude subscription, listed in /model|needs Claude Code installed and signed in (or CLAUDE_URL); lets-code --claude starts on one
+disposable-thinking|feature|disposable thinking|only the latest turn's thinking goes back to the model, so a long tool loop fills the context far slower|/disposable-thinking on or off (remembered); --no-disposable-thinking, DISPOSABLE_THINKING=false
+compaction-fit|feature|compaction fit|when the conversation is compacted, the summary request is made to fit the model's window|on by default; LETS_CODE_COMPACTION_FIT=0 turns it off
+image-limit|feature|image limit|only as many images as the server accepts per request are sent, the newest ones; older ones become a note|probed at launch on a vision model; LETS_CODE_MAX_IMAGES=<n> pins it (0: no cap)
+footer|feature|footer|the footer under the editor: minimal, or full with directory, model, cache, first token and output speed|/metrics on or off (remembered); --metrics, METRICS=true
+session-tag|feature|session tag|every model request carries an X-Lets-Code-Session header, so a proxy's log can tell sessions apart|on by default; SESSION_TAG=false or --no-session-tag turns it off
+sandbox|feature|sandbox|bash is confined by the OS (bubblewrap on Linux, Seatbelt on macOS): writes stay in the project, secrets are unreadable, the network is allowlisted|--sandbox or SANDBOX=true; /sandbox shows it
+backend|feature|backend facts|a question about the model server (which model, context, tok/s) gets the facts lets-code observed at launch|always on; nothing is in context until it is asked
+about|feature|about|a question about lets-code, its features or what the last update brought gets these facts|/about, /about new (always there); ABOUT=false or --no-about turns the prompt-triggered part off
+thinking|internal|thinking memory (removed)||
+setup|cli|setup|interactive onboarding; another server under a name with setup preset <name>|lets-code setup; lets-code presets lists them, lets-code --<name> launches one
+update|cli|update|replaces lets-code with the latest release, or with the latest commit on main, and records what changed|lets-code update; lets-code update --snapshot
+video|cli|video|scans or analyses a video with the vision model on your server|lets-code video scan <video>; lets-code video analyse <video>
+about-cli|cli|about|these facts outside a session|lets-code about; lets-code about --new
+TABLE
+}
+UPDATES_FILE="${CONFIG_DIR}/updates.json"   # what `lets-code update` recorded (see update_record)
+ab_yes() { case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in true|yes|1|on) return 0 ;; esac; return 1; }
+ab_no()  { case "$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]')" in false|no|0|off) return 0 ;; esac; return 1; }
+# about_decide session|config: sets AB_ON, the features that are on (and
+# AB_LATER, the ones only a launch can decide).
+# session: what this launch decided (a module the launch wrote is on, the
+# way the banner counts extensions; the modules written either way are asked
+# by their own switch). config: what a launch would turn on, from the config
+# and environment alone (`lets-code about` outside a session; nothing is
+# probed, so what depends on the server or the folder is left to the launch).
+about_decide() {
+    local scope="$1" k on
+    AB_ON=""; AB_LATER=""
+    for k in $(about_table | cut -d'|' -f1); do
+        on=false
+        if [ "${scope}" = session ]; then
+            case "${k}" in
+                git-guard)           [ "${GG_MODE:-off}" = off ] || on=true ;;
+                disposable-thinking) [ "${DT_MODE:-off}" != on ] || on=true ;;
+                memory-guard)        [ "${MG_MODE:-off}" = off ] || [ "${MEM_GUARD:-}" != true ] || on=true ;;
+                mandate)             [ "${LETS_CODE_MANDATE_ON:-}" != 1 ] || on=true ;;
+                sandbox)             [ "${LETS_CODE_SANDBOX_ON:-}" != 1 ] || on=true ;;
+                compaction-fit)      [ "${LETS_CODE_COMPACTION_FIT:-}" = 0 ] || on=true ;;
+                image-limit)         [ -z "${LETS_CODE_MAX_IMAGES:-}" ] || on=true ;;
+                about)               [ "${LETS_CODE_ABOUT_ON:-}" != 1 ] || on=true ;;
+                *)                   case " ${LC_ACTIVE:-} " in *" ${k} "*) on=true ;; esac ;;
+            esac
+        else
+            case "${k}" in
+                agent-guard)         ab_no "${AGENT_GUARD}" || on=true ;;
+                grounding)           ab_no "${GROUNDING}" || on=true ;;
+                session-tag)         ab_no "${SESSION_TAG}" || on=true ;;
+                about)               ab_no "${ABOUT}" || on=true ;;
+                memory-guard)        ! ab_yes "${MEM_GUARD}" || on=true ;;
+                mandate)             ! ab_yes "${MANDATE}" || on=true ;;
+                sandbox)             ! ab_yes "${SANDBOX}" || on=true ;;
+                subagents)           ! ab_yes "${SUBAGENTS}" || on=true ;;
+                experts)             ! { ab_yes "${EXPERTS}" && ab_yes "${SUBAGENTS}"; } || on=true ;;
+                core-memory)         ! ab_yes "${CORE_MEMORY}" || on=true ;;
+                sessions)            ! ab_yes "${SESSIONS}" || on=true ;;
+                git-guard)           if ab_yes "${GIT_GUARD}"; then on=true; elif ! ab_no "${GIT_GUARD}" && [ "$(lc_remembered gitGuard)" = true ]; then on=true; fi ;;
+                disposable-thinking) if ab_yes "${DISPOSABLE_THINKING}"; then on=true; elif ! ab_no "${DISPOSABLE_THINKING}" && [ "$(lc_remembered disposableThinking)" != false ]; then on=true; fi ;;
+                claude)              if [ -n "${CLAUDE_URL:-}" ] || command -v claude >/dev/null 2>&1; then on=true; fi ;;
+                compaction-fit)      [ "${LETS_CODE_COMPACTION_FIT:-}" = 0 ] || on=true ;;
+                backend|footer)      on=true ;;
+                claude-code|image-limit) AB_LATER="${AB_LATER:+${AB_LATER} }${k}" ;;   # the folder and the server decide
+            esac
+        fi
+        [ "${on}" = false ] || AB_ON="${AB_ON:+${AB_ON} }${k}"
+    done
+}
+# about_render facts|news|json: the text (json: both, and the terms a
+# question may name, for the extension). Reads AB_ON and the AB_* values its
+# caller set; the update record from UPDATES_FILE.
+about_render() {
+    LC_AB_TABLE="$(about_table)" LC_AB_ON="${AB_ON:-}" LC_AB_SCOPE="${AB_SCOPE:-config}" LC_AB_VERSION="${LETS_CODE_VERSION}" \
+    LC_AB_PI="${AB_PI:-}" LC_AB_MODEL="${AB_MODEL:-}" LC_AB_REAL="${AB_REAL:-}" LC_AB_HOST="${AB_HOST:-}" LC_AB_PRESET="${AB_PRESET:-}" \
+    LC_AB_CONTEXT="${AB_CONTEXT:-}" LC_AB_THINKING="${AB_THINKING:-}" LC_AB_VISION="${AB_VISION:-}" LC_AB_NOTES="${AB_NOTES:-}" \
+    LC_AB_LATER="${AB_LATER:-}" LC_AB_CONFIG="${CONFIG_FILE}" LC_AB_UPDATES="$(native_path "${UPDATES_FILE}")" python3 - "$1" <<'PY'
+import json, os, re, sys
+g = lambda k: os.environ.get("LC_AB_" + k, "")
+rows = [l.split("|") for l in g("TABLE").splitlines() if l.strip()]
+on = set(g("ON").split())
+notes = dict(l.split("=", 1) for l in g("NOTES").splitlines() if "=" in l)
+version = g("VERSION")
+
+def size(n):
+    try: n = int(n)
+    except ValueError: return n or "?"
+    return str(n) if n < 1000 else "%dk" % round(n / 1000) if n < 1000000 else "%.1fM" % (n / 1000000)
+
+def facts():
+    session = g("SCOPE") == "session"
+    pi = g("PI")
+    out = ["lets-code %s: one bash script that launches the pi coding agent%s against a model on your own server, discovers at each launch what the model can do, and guards the session (https://github.com/civitas-cerebrum/lets-code)." % (version, " (pi %s)" % pi if pi else "")]
+    if session:
+        real = g("REAL")
+        out.append("This session, as decided at launch:")
+        out.append("- model %s%s at %s%s" % (g("MODEL") or "?", " (the model behind that served name: %s)" % real if real else "", g("HOST") or "?", ", preset %s" % g("PRESET") if g("PRESET") else ""))
+        out.append("- context %s tokens, thinking %s, vision %s" % (size(g("CONTEXT")), g("THINKING") or "not supported", "yes" if g("VISION") == "true" else "no"))
+    else:
+        out.append("No session here: this is what a launch would turn on, from %s and the environment. The model, its context window, thinking and vision are discovered at launch; /about in a session has them." % g("CONFIG"))
+        if g("HOST"): out.append("- configured: %s%s" % (g("HOST"), ", model %s" % g("MODEL") if g("MODEL") else ", model discovered from the server"))
+    def line(r):
+        key, _, name, what, how = r
+        return "- %s%s: %s. %s." % (name, " (%s)" % notes[key] if key in notes else "", what, how[0].upper() + how[1:])
+    shown = [r for r in rows if r[1] in ("guard", "feature")]
+    later = set(g("LATER").split())
+    yes, no = [r for r in shown if r[0] in on], [r for r in shown if r[0] not in on and r[0] not in later]
+    out.append("On%s (%d):" % (" in this session" if session else "", len(yes)))
+    out += [line(r) for r in yes]
+    out.append("Off, available (%d):" % len(no))
+    out += [line(r) for r in no]
+    if later:
+        out.append("Decided at launch, from the server or the folder (%d):" % len(later))
+        out += [line(r) for r in shown if r[0] in later]
+    out.append("Outside a session:")
+    out += ["- %s: %s." % (r[4], r[3]) for r in rows if r[1] == "cli"]
+    out.append("In a session /about prints this and /about new what the last update brought. The slash commands, flags and config keys (in %s) that switch a feature are named in its line." % g("CONFIG"))
+    return "\n".join(out)
+
+def news():
+    try:
+        ups = json.load(open(g("UPDATES"), encoding="utf-8")).get("updates") or []
+    except Exception:
+        ups = []
+    ups = [u for u in ups if isinstance(u, dict)]
+    if not ups:
+        return ("This is lets-code %s. No update is recorded on this machine: `lets-code update` and `lets-code update --snapshot` record the previous version, the new one and the changes between them (in %s) from the first update made with this version on. What changed before that is not known here." % (version, g("UPDATES")))
+    out = ["This is lets-code %s. Updates recorded on this machine by `lets-code update`, newest first:" % version]
+    for i, u in enumerate(ups):
+        changes = [str(c) for c in (u.get("changes") or [])]
+        out.append("- %s: %s -> %s (%s)%s" % (str(u.get("at", "?"))[:10], u.get("from", "?"), u.get("to", "?"), u.get("mode", "?"),
+                   ", %d change%s from %s:" % (len(changes) + int(u.get("more") or 0), "" if len(changes) + int(u.get("more") or 0) == 1 else "s", u.get("source") or "the update") if changes else ""))
+        keep = changes if i == 0 else changes[:8]
+        out += ["  - " + c for c in keep]
+        rest = len(changes) - len(keep) + int(u.get("more") or 0)
+        if rest > 0: out.append("  - ... and %d more" % rest)
+        if u.get("error"): out.append("  The list of changes is not recorded: %s. Only the two versions are known." % u["error"])
+        elif not changes: out.append("  No changes were found between the two versions.")
+    if ups[0].get("to") != version:
+        out.append("Note: this lets-code is %s, not %s: it was replaced since in a way that was not recorded (a checkout, a manual copy, or an update made by a version that kept no record)." % (version, ups[0].get("to", "?")))
+    return "\n".join(out)
+
+def terms():
+    # what a "how do I use ..." question may name: a feature's name of two
+    # words or more (a single word like sandbox or sessions is anybody's),
+    # and the slash commands in the table
+    t = []
+    for key, group, name, what, how in rows:
+        if group in ("guard", "feature"):
+            n = re.sub(r"\s*\(.*?\)", "", name).strip().lower()
+            if " " in n: t.append(n)
+        t += re.findall(r"(?<![\w.~/])/[a-z][a-z-]+", how)
+    seen = []
+    for x in t:
+        if x not in seen: seen.append(x)
+    return seen
+
+kind = sys.argv[1]
+if kind == "json": print(json.dumps({"facts": facts(), "news": news(), "terms": terms()}, separators=(",", ":")))
+elif kind == "news": print(news())
+else: print(facts())
+PY
+}
+# update_record <mode> <old> <new> [<sha>]: after an update, the two
+# versions and the changes between them go to UPDATES_FILE (the last five
+# updates, newest first): for a snapshot the merged pull requests between the
+# two commits (GitHub's compare API; plain commit subjects where no pull
+# request is among them), for a release the changelog's sections down to the
+# previous version. A list that cannot be fetched is recorded as such, with
+# the reason, and nothing is made up. Never fails the update.
+update_record() {
+    local mode="$1" old="$2" new="$3" sha="${4:-}" body base="" why="" ref
+    body="$(mktemp "${TMPDIR:-/tmp}/lets-code-changes.XXXXXX")" || return 0
+    if [ "${mode}" = snapshot ]; then
+        case "${old}" in main-?*) base="${old#main-}" ;; esac
+        if [ -z "${base}" ] || [ -z "${sha}" ]; then
+            why="the previous version (${old}) names no commit to compare with"; [ -n "${sha}" ] || why="the new commit is not known (installed by npm)"
+        elif ! curl -sfL --max-time 30 -H "Accept: application/vnd.github+json" -o "${body}" "${UPDATE_GITHUB_API}/repos/${UPDATE_REPO}/compare/${base}...${sha}"; then
+            why="GitHub's compare API (${UPDATE_GITHUB_API#*://}) gave no answer for ${base}...$(printf '%.7s' "${sha}") (offline, a rate limit, or a commit no longer on main)"
+        fi
+    else
+        why="the changelog could not be fetched from ${UPDATE_GITHUB_RAW#*://}"
+        for ref in "v${new}" main; do
+            if curl -sfL --max-time 30 -o "${body}" "${UPDATE_GITHUB_RAW}/${UPDATE_REPO}/${ref}/CHANGELOG.md"; then why=""; break; fi
+        done
+    fi
+    mkdir -p "${CONFIG_DIR}" 2>/dev/null || true
+    LC_UP_FILE="$(native_path "${UPDATES_FILE}")" LC_UP_BODY="$(native_path "${body}")" LC_UP_WHY="${why}" python3 - "${mode}" "${old}" "${new}" <<'PY' 2>/dev/null || log "note: the update was not recorded in ${UPDATES_FILE} (lets-code about --new will not know it)."
+import json, os, re, sys, time
+mode, old, new = sys.argv[1:4]
+path, why = os.environ["LC_UP_FILE"], os.environ.get("LC_UP_WHY", "")
+CAP = 60
+short = lambda s: s if len(s) <= 300 else s[:297].rsplit(" ", 1)[0] + "..."
+changes, source, more = [], None, 0
+if not why:
+    try:
+        raw = open(os.environ["LC_UP_BODY"], encoding="utf-8").read()
+        if mode == "snapshot":
+            commits = json.loads(raw).get("commits")
+            if not isinstance(commits, list): raise ValueError("no commit list in the answer")
+            prs, plain = [], []
+            for c in commits:
+                msg = str((c.get("commit") or {}).get("message") or "")
+                first = msg.split("\n", 1)[0].strip()
+                m = re.match(r"Merge pull request #(\d+) from (\S+)\s*(.*)", msg, re.S)
+                if m:
+                    title = next((l.strip() for l in m.group(3).splitlines() if l.strip()), m.group(2))
+                    prs.append("#%s %s" % (m.group(1), title))
+                    continue
+                if len(c.get("parents") or []) > 1: continue   # another merge: no change of its own
+                m = re.match(r"(.+) \(#(\d+)\)$", first)
+                if m: prs.append("#%s %s" % (m.group(2), m.group(1)))
+                elif first: plain.append(first)
+            changes, source = (prs, "merged pull requests") if prs else (plain, "commits")
+        else:
+            sections, cur = [], None
+            for l in raw.splitlines():
+                m = re.match(r"##\s+\[?v?(\d[\w.+-]*)", l)
+                if m: cur = (m.group(1), []); sections.append(cur); continue
+                if cur is None: continue
+                if l.startswith("- "): cur[1].append(l[2:].strip())
+                elif l.startswith("  ") and l.strip() and cur[1]: cur[1][-1] += " " + l.strip()
+            names = [s[0] for s in sections]
+            if new not in names: raise ValueError("the changelog has no section for %s" % new)
+            take = sections[names.index(new):names.index(old)] if old in names and names.index(old) > names.index(new) else [sections[names.index(new)]]
+            changes, source = [c for s in take for c in s[1]], "the changelog"
+    except Exception as e:
+        why = "the answer could not be read (%s)" % e
+changes = [short(c) for c in changes]
+if len(changes) > CAP: more, changes = len(changes) - CAP, changes[:CAP]
+rec = {"from": old, "to": new, "mode": mode, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "source": source, "changes": changes}
+if more: rec["more"] = more
+if why: rec["error"] = why
+try:
+    ups = json.load(open(path, encoding="utf-8")).get("updates")
+except Exception:
+    ups = None
+ups = [rec] + [u for u in (ups if isinstance(ups, list) else []) if isinstance(u, dict)]
+tmp = "%s.%d.tmp" % (path, os.getpid())
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump({"updates": ups[:5]}, f, indent=2); f.write("\n")
+os.replace(tmp, path)
+PY
+    rm -f "${body}"
+    if [ -n "${why}" ]; then log "note: the changes of this update are not recorded: ${why}."; else log "what changed: lets-code about --new (/about new in a session)"; fi
+    return 0
+}
+
 # ------------------------------------------------------------------ update
 # `lets-code update` replaces this lets-code with the latest release on npm;
 # `update --snapshot` with the script at the latest commit on main.
@@ -25183,7 +25615,8 @@ run_preset_setup() {  # run_preset_setup [<name>]
 #     moved over the old one, so a lets-code that is running keeps reading
 #     the file it started from
 #   * a git checkout: refused, `git pull` is the update there
-# Extensions and themes are rewritten by the next launch.
+# Extensions and themes are rewritten by the next launch. The update is
+# recorded with its changes (see update_record) for `lets-code about --new`.
 # Endpoints are overridable for tests.
 UPDATE_PACKAGE="@civitas-cerebrum/lets-code"
 UPDATE_REPO="civitas-cerebrum/lets-code"
@@ -25237,6 +25670,8 @@ run_update() {  # run_update [--snapshot]
             log "installed by npm — running: npm install -g ${allow:+${allow} }${spec}"
             npm install -g ${allow:+"${allow}"} "${spec}" || { log_error "npm install failed — see the npm output above."; exit 1; }
             log "updated: $("${self}" --version 2>/dev/null || echo lets-code)"
+            new_version="$("${self}" --version 2>/dev/null | sed 's/^lets-code //' || true)"
+            [ -z "${new_version}" ] || [ "${new_version}" = "${LETS_CODE_VERSION}" ] || update_record "${mode}" "${LETS_CODE_VERSION}" "${new_version}"
             exit 0 ;;
     esac
 
@@ -25319,6 +25754,7 @@ PY
         exit 1
     fi
     log "updated ${self}: ${LETS_CODE_VERSION} -> ${new_version}"
+    update_record "${mode}" "${LETS_CODE_VERSION}" "${new_version}" "${sha:-}"
     exit 0
 }
 
@@ -25339,6 +25775,23 @@ case "${1:-}" in --version|-V) echo "lets-code ${LETS_CODE_VERSION}"; exit 0 ;; 
 [ "${1:-}" = "mandate" ] && { [ "${2:-}" = "init" ] || { log_error "usage: lets-code mandate init [--global]"; exit 1; }; mandate_init "${3:-}"; }
 case "${1:-}" in sessions|message) sessions_cli "$@" ;; esac
 [ "${1:-}" = "claude-hook" ] && claude_hook_cli "${2:-}"
+# `lets-code about [--new]`: what lets-code is and what a launch turns on, or
+# what the last update brought. No server is asked. Inside a session (its
+# facts are in the environment) the session's own; outside, the facts are
+# printed once the config is loaded (below).
+ABOUT_CLI=""
+if [ "${1:-}" = "about" ]; then
+    have_python || { log_error "python3 not found."; exit 1; }
+    case "${2:-}" in
+        "") ABOUT_CLI=facts ;;
+        --new|new|--whats-new|whats-new) about_render news; exit 0 ;;
+        *) log_error "usage: lets-code about [--new]"; exit 1 ;;
+    esac
+    if [ -n "${LETS_CODE_ABOUT_FACTS:-}" ]; then
+        printf '%s' "${LETS_CODE_ABOUT_FACTS}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["facts"])' && exit 0
+    fi
+    set --
+fi
 
 # `lets-code [--url <base>] [--model <id>] [--<preset>] video <verb> ...`
 # (`video-scan` is the old name and still works): the video helper (see
@@ -25436,6 +25889,7 @@ EXPERTS="true"        # on by default (with subagents); EXPERTS=false or --no-ex
 CORE_MEMORY="true"    # on by default; CORE_MEMORY=false or --no-core-memory turns the memory tool off
 CORE_MEMORY_HEADLINES="3"   # the newest project entries a session starts with in its prompt (0..5)
 SESSIONS="true"       # on by default; SESSIONS=false or --no-sessions turns the message tool and /sessions off
+ABOUT="true"          # on by default: a prompt that asks about lets-code gets the facts; ABOUT=false or --no-about leaves only /about
 TERMUX=""; REA=""     # no longer switches: read only to migrate TERMUX=true / REA=true (see lc_migrate_expert_switches)
 # shellcheck disable=SC1090
 [ -f "${CONFIG_FILE}" ] && . "${CONFIG_FILE}"
@@ -25493,6 +25947,7 @@ EXPERTS="${LETS_CODE_EXPERTS:-${EXPERTS}}"
 CORE_MEMORY="${LETS_CODE_CORE_MEMORY:-${CORE_MEMORY}}"
 CORE_MEMORY_HEADLINES="${LETS_CODE_CORE_MEMORY_HEADLINES:-${CORE_MEMORY_HEADLINES}}"
 SESSIONS="${LETS_CODE_SESSIONS:-${SESSIONS}}"
+ABOUT="${LETS_CODE_ABOUT:-${ABOUT}}"
 CLAUDE_CODE="${LETS_CODE_CLAUDE_CODE:-${CLAUDE_CODE}}"
 SANDBOX="${LETS_CODE_SANDBOX:-${SANDBOX}}"
 
@@ -25556,6 +26011,8 @@ while [ $# -gt 0 ]; do
         --no-core-memory) CORE_MEMORY=false; shift ;;
         --sessions) SESSIONS=true; shift ;;
         --no-sessions) SESSIONS=false; shift ;;
+        --about) ABOUT=true; shift ;;
+        --no-about) ABOUT=false; shift ;;
         --claude-code) CLAUDE_CODE=all; shift ;;
         --no-claude-code) CLAUDE_CODE=false; shift ;;
         --sandbox)  SANDBOX=true; shift ;;
@@ -25567,6 +26024,14 @@ while [ $# -gt 0 ]; do
         *)          PASSTHROUGH+=("$1"); shift ;;
     esac
 done
+if [ -n "${ABOUT_CLI}" ]; then
+    AB_SCOPE=config; AB_MODEL="${MODEL}"; AB_HOST=""
+    AB_PI="$(pi --version 2>/dev/null </dev/null | head -n 1 || true)"
+    for ab_e in ${ENDPOINTS}; do AB_HOST="${AB_HOST:+${AB_HOST}, }${ab_e#*://}"; done
+    about_decide config
+    about_render facts
+    exit 0
+fi
 # pi's print or JSON mode (-p, --print, --mode text|json): its stdout is
 # the answer, so lets-code's own lines go to stderr
 lc_print_mode() {
@@ -26262,6 +26727,27 @@ case "$(lc "${SANDBOX}")" in
             FEAT_DESC="${FEAT_DESC:+${FEAT_DESC}  }sandbox: on${SB_NOTE:+ (${SB_NOTE})}"
         fi ;;
 esac
+
+# About (see pi_write_about_extension): the facts of this launch for /about
+# and for a prompt that asks; ABOUT=false leaves the commands only
+unset LETS_CODE_ABOUT_ON LETS_CODE_ABOUT_FACTS
+ab_no "${ABOUT}" || export LETS_CODE_ABOUT_ON=1
+pi_write_about_extension
+AB_SCOPE=session; AB_MODEL="${MODEL}"; AB_REAL="${MODEL_REAL:-}"; AB_PRESET=""; AB_CONTEXT="${CONTEXT}"; AB_VISION="${VISION}"
+AB_PI="$(pi --version 2>/dev/null </dev/null | head -n 1 || true)"
+AB_HOST="${BASE_URL#*://}"; [ "${BACKEND}" = claude ] && AB_HOST="Claude Code${CLAUDE_URL:+ via ${CLAUDE_URL#*://}}"
+[ -z "${PRESET}" ] || [ ! -f "${PRESET_DIR}/${PRESET}" ] || AB_PRESET="${PRESET}"
+AB_THINKING=""; [ "${REASONING_SUPPORTED}" != true ] || AB_THINKING="${THINKING}"
+AB_NOTES=""
+[ -z "${LETS_CODE_MAX_IMAGES:-}" ] || AB_NOTES="image-limit=at most ${LETS_CODE_MAX_IMAGES} per request"
+[ "${LETS_CODE_MANDATE_ON:-}" != 1 ] || AB_NOTES="${AB_NOTES:+${AB_NOTES}
+}mandate=mode ${MODE:-auto}"
+[ "${LETS_CODE_METRICS_ON:-}" != 1 ] || AB_NOTES="${AB_NOTES:+${AB_NOTES}
+}footer=full"
+[ -z "${GG_BRANCH:-}" ] || AB_NOTES="${AB_NOTES:+${AB_NOTES}
+}git-guard=on ${GG_BRANCH}"
+about_decide session
+LETS_CODE_ABOUT_FACTS="$(about_render json)" && export LETS_CODE_ABOUT_FACTS || unset LETS_CODE_ABOUT_FACTS
 
 # The launch banner: what is running where, in two lines on a terminal
 # (color unless NO_COLOR, and a sign-off), one plain line when piped or

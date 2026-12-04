@@ -17,7 +17,7 @@ help="$(bash "${lc}" --help 2>&1)"; rc=$?
 check "--help exits 0" "${rc}" 0
 check "--help starts with the name" "$(printf '%s\n' "${help}" | head -n 1 | cut -c1-9)" "lets-code"
 check "--help ends at the needs line" "$(printf '%s\n' "${help}" | tail -n 1)" "(auto-installed on request)."
-check "launch steps in order" "$(printf '%s\n' "${help}" | grep -oE '^ +[0-9]+\. ' | tr -d ' .' | tr '\n' ' ')" "1 2 3 4 5 6 7 8 9 10 11 "
+check "launch steps in order" "$(printf '%s\n' "${help}" | grep -oE '^ +[0-9]+\. ' | tr -d ' .' | tr '\n' ' ')" "1 2 3 4 5 6 7 8 9 10 11 12 "
 check "-h is --help" "$(bash "${lc}" -h 2>&1 | head -n 1)" "$(printf '%s\n' "${help}" | head -n 1)"
 check "--version" "$(bash "${lc}" --version)" "lets-code dev"
 check "-V" "$(bash "${lc}" -V)" "lets-code dev"

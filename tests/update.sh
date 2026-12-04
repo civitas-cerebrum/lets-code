@@ -3,7 +3,10 @@
 # against the registry's sha512) or by main's file (--snapshot), stamped with
 # its version; a symlink keeps pointing at it; a bad download, a checksum
 # mismatch, a missing release and a git checkout leave everything as it was;
-# an npm install is handed to npm. Runs against a fake registry and GitHub.
+# an npm install is handed to npm. Each update is recorded with its changes
+# (merged pull requests between two commits, or the changelog's section) for
+# `lets-code about --new`; a list that cannot be fetched is recorded as that.
+# Runs against a fake registry and GitHub.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 src="${here}/../lets-code"
@@ -11,6 +14,9 @@ d="$(mktemp -d "${TMPDIR:-/tmp}/lets-code-update.XXXXXX")"
 srv=""
 trap '[ -z "${srv}" ] || kill "${srv}" 2>/dev/null; rm -rf "${d}"' EXIT
 fail=0
+# the update record goes to the config directory: a scratch one
+export XDG_CONFIG_HOME="${d}/cfg"
+rec="${d}/cfg/lets-code/updates.json"
 # pdir <dir>: the dir as a PATH entry (on Windows Git Bash's /c/x form: the
 # C: of a C:/x path would split PATH)
 pdir() { case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) cygpath -u -- "$1" ;; *) printf '%s\n' "$1" ;; esac; }
@@ -44,6 +50,16 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.path == "/pkg.tgz": return self.send(200, tgz, "application/octet-stream")
         if self.path == "/repos/civitas-cerebrum/lets-code/commits/main":
             return self.send(200, json.dumps({"sha": open(os.path.join(root, "sha")).read().strip()}).encode())
+        if self.path.startswith("/repos/civitas-cerebrum/lets-code/compare/"):
+            if mode == "no-compare": return self.send(403, b'{"message":"API rate limit exceeded"}')
+            merge = lambda n, t: {"parents": [{}, {}], "commit": {"message": "Merge pull request #%d from civitas-cerebrum/b%d\n\n%s" % (n, n, t)}}
+            return self.send(200, json.dumps({"status": "ahead", "commits": [
+                {"parents": [{}], "commit": {"message": "work on the banner"}}, merge(120, "Banner: show the real model"),
+                {"parents": [{}, {}], "commit": {"message": "Merge remote-tracking branch 'origin/main' into x"}},
+                {"parents": [{}], "commit": {"message": "Loop guard: earlier (#118)\n\nbody"}}, merge(121, "About: lets-code introduces itself")]}).encode())
+        if self.path.startswith("/civitas-cerebrum/lets-code/") and self.path.endswith("/CHANGELOG.md"):
+            if mode == "no-changelog" or "/v9.9.9/" in self.path: return self.send(404, b"")   # no tag: main's file
+            return self.send(200, b"# Changelog\n\n## 9.9.9 (2026-12-04)\n\nIntro.\n\n- about: lets-code introduces\n  itself\n- update: records what changed\n\n## 9.9.8\n\n- an older change\n\n## 9.9.7\n\n- older still\n", "text/plain")
         if self.path.startswith("/civitas-cerebrum/lets-code/") and self.path.endswith("/lets-code"):
             if mode == "garbage": return self.send(200, b"<html>not a script</html>", "text/html")
             return self.send(200, open(os.path.join(root, "package", "lets-code"), "rb").read(), "text/plain")
@@ -116,6 +132,58 @@ allow=""; [ "${win}" = false ] || allow="--allow-scripts=@civitas-cerebrum/lets-
 check "npm: release" "$(cat "${d}/npm-args")" "install -g ${allow}@civitas-cerebrum/lets-code@latest"
 PATH="$(pdir "${d}/fakebin"):${PATH}" bash "${d}/npm/lib/node_modules/@civitas-cerebrum/lets-code/lets-code" update --snapshot > /dev/null 2>&1
 check "npm: snapshot" "$(cat "${d}/npm-args")" "install -g ${allow}github:civitas-cerebrum/lets-code"
+
+# ---- the update record
+# field <n> <key>: a field of the n-th recorded update (0 = the newest)
+field() { python3 -c 'import json, sys
+u = json.load(open(sys.argv[1]))["updates"]
+v = u[int(sys.argv[2])].get(sys.argv[3]) if len(u) > int(sys.argv[2]) else None
+print(" | ".join(v) if isinstance(v, list) else "" if v is None else v)' "${rec}" "$1" "$2"; }
+count() { python3 -c 'import json, sys; print(len(json.load(open(sys.argv[1]))["updates"]))' "${rec}"; }
+stamp() { sed -i.bak "s/^LETS_CODE_VERSION=.*/LETS_CODE_VERSION=\"$1\"/" "${d}/bin/lets-code"; rm -f "${d}/bin/lets-code.bak"; }
+rm -f "${rec}"; fresh; mode ok
+bash "${d}/bin/lets-code" update > "${d}/out" 2>&1
+check "record: release, the two versions" "$(field 0 from) -> $(field 0 to) ($(field 0 mode))" "dev -> 9.9.9 (release)"
+check "record: release, the changelog's section for it (continuation lines joined)" "$(field 0 changes)" "about: lets-code introduces itself | update: records what changed"
+check "record: release, the source" "$(field 0 source)" "the changelog"
+check "record: the update points at about --new" "$(grep -c 'lets-code about --new' "${d}/out")" 1
+fresh; stamp 9.9.7
+bash "${d}/bin/lets-code" update > /dev/null 2>&1
+check "record: release, every section down to the previous version" "$(field 0 changes)" "about: lets-code introduces itself | update: records what changed | an older change"
+fresh; mode no-changelog
+bash "${d}/bin/lets-code" update > "${d}/out" 2>&1
+check "record: no changelog reachable: still updated" "$(ver)" "lets-code 9.9.9"
+check "record: ... no changes invented" "$(field 0 changes)" ""
+check "record: ... and the reason kept" "$(field 0 error | grep -c 'the changelog could not be fetched')" 1
+check "record: ... and said at the update" "$(grep -c 'the changes of this update are not recorded' "${d}/out")" 1
+mode ok; fresh
+echo "0123456789abcdef0123456789abcdef01234567" > "${d}/www/sha"
+bash "${d}/bin/lets-code" update --snapshot > /dev/null 2>&1
+check "record: snapshot from a version that names no commit" "$(field 0 from) -> $(field 0 to): $(field 0 error | grep -c 'names no commit')" "dev -> main-0123456: 1"
+echo "fedcba9876543210fedcba9876543210fedcba98" > "${d}/www/sha"
+bash "${d}/bin/lets-code" update --snapshot > /dev/null 2>&1
+check "record: snapshot, the merged pull requests between the two commits" "$(field 0 from) -> $(field 0 to): $(field 0 changes)" \
+    "main-0123456 -> main-fedcba9: #120 Banner: show the real model | #118 Loop guard: earlier | #121 About: lets-code introduces itself"
+check "record: snapshot, the source and no error" "$(field 0 source)$(field 0 error)" "merged pull requests"
+mode no-compare
+echo "aaaaaaa876543210fedcba9876543210fedcba98" > "${d}/www/sha"
+bash "${d}/bin/lets-code" update --snapshot > /dev/null 2>&1
+check "record: GitHub refuses: still updated" "$(ver)" "lets-code main-aaaaaaa"
+check "record: ... recorded honestly" "$(field 0 from) -> $(field 0 to): [$(field 0 changes)] $(field 0 error | grep -c 'compare API')" "main-fedcba9 -> main-aaaaaaa: [] 1"
+has_news="$(bash "${d}/bin/lets-code" about --new)"
+check "about --new: the update without its changes" "$(printf '%s\n' "${has_news}" | grep -c 'The list of changes is not recorded: GitHub.s compare API')" 1
+check "about --new: the one before with its changes" "$(printf '%s\n' "${has_news}" | grep -c '#121 About: lets-code introduces itself')" 1
+mode ok
+for s in 1111111 2222222; do
+    echo "${s}876543210fedcba9876543210fedcba98" > "${d}/www/sha"
+    bash "${d}/bin/lets-code" update --snapshot > /dev/null 2>&1
+done
+check "record: the last five updates are kept" "$(count)" 5
+check "record: newest first" "$(field 0 to), $(field 4 to)" "main-2222222, main-0123456"
+printf 'not json' > "${rec}"
+echo "3333333876543210fedcba9876543210fedcba98" > "${d}/www/sha"
+bash "${d}/bin/lets-code" update --snapshot > /dev/null 2>&1
+check "record: an unreadable file is started again" "$(count): $(field 0 to)" "1: main-3333333"
 
 check "unknown option refused" "$(bash "${src}" update --nope > /dev/null 2>&1 && echo ran || echo refused)" refused
 exit "${fail}"

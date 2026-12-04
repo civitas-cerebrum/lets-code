@@ -151,3 +151,18 @@ model on your own hardware:
 - a message that reaches a busy session says so at once (a notice: "...
   (shown when this turn ends)"); it used to appear only when the turn
   ended, so a reply that had been delivered looked lost meanwhile
+- about: lets-code introduces itself. A prompt about lets-code or the
+  assistant itself ("who are you", "what can you do", "which guards are on",
+  "how do I use the git guard") gets the facts of the session as one hidden
+  message of that turn: lets-code's version, pi's, the served model and the
+  real one behind that name, the server, context, thinking, and every
+  feature on or off with how to switch it, built from what the launch
+  decided and one table in the script. "What is new in this version?" gets
+  what `lets-code update` recorded: the previous and the new version and the
+  changes between them (the merged pull requests between two commits for
+  `--snapshot`, the changelog's sections for a release; when the list cannot
+  be fetched, the two versions and the reason, nothing invented), the last
+  five updates kept in `~/.config/lets-code/updates.json`. `/about`,
+  `/about new` and `/whats-new` print the same without the model, and
+  `lets-code about [--new]` outside a session. `ABOUT=false` or `--no-about`
+  turns the prompt-triggered part off

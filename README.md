@@ -410,6 +410,7 @@ as Claude's thinking summaries.
 npx @civitas-cerebrum/lets-code@latest update   # the latest release, from npm
 lets-code update             # the same, from the installed command
 lets-code update --snapshot  # the latest commit on main
+lets-code upgrade            # the same as update, under the other name
 lets-code --version          # what you have: a release, main-<commit>, or dev
 ```
 

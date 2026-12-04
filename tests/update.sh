@@ -89,6 +89,8 @@ check "release: downloaded file" "$(tail -n 1 "${d}/bin/lets-code")" "# marker: 
 check "release: still executable" "$(test -x "${d}/bin/lets-code" && echo yes)" yes
 check "release: nothing left behind" "$(ls -A "${d}/bin")" "lets-code"
 check "release: second run is a no-op" "$(bash "${d}/bin/lets-code" update 2>&1 | grep -c 'already up to date')" 1
+check "upgrade is update under another name" "$(bash "${d}/bin/lets-code" upgrade 2>&1 | grep -c 'already up to date')" 1
+check "upgrade with an unknown word: the usage, no launch" "$(bash "${d}/bin/lets-code" upgrade --now 2>&1 | grep -c 'usage: lets-code update')" 1
 
 # snapshot, through a symlink (on Windows the script itself: Git Bash's
 # ln -s makes a copy, which update would replace instead)

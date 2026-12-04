@@ -25916,7 +25916,7 @@ run_update() {  # run_update [--snapshot]
     case "${1:-}" in
         "") ;;
         --snapshot) mode="snapshot" ;;
-        *) log_error "usage: lets-code update [--snapshot]"; exit 1 ;;
+        *) log_error "usage: lets-code update [--snapshot]   (lets-code upgrade is the same)"; exit 1 ;;
     esac
     command -v curl    >/dev/null || { log_error "curl not found."; exit 1; }
     have_python || { log_error "python3 not found."; exit 1; }
@@ -26275,7 +26275,8 @@ fi
 [ "${1:-}" = "presets" ] && list_presets
 [ "${1:-}" = "claude-remote" ] && claude_remote
 [ "${1:-}" = "install" ] && { shift; run_install "$@"; }
-[ "${1:-}" = "update" ] && run_update "${2:-}"
+# (upgrade: the word many type for it; without this it would go to pi as a prompt)
+case "${1:-}" in update|upgrade) run_update "${2:-}" ;; esac
 case "${1:-}" in --version|-V) echo "lets-code ${LETS_CODE_VERSION}"; exit 0 ;; esac
 [ "${1:-}" = "mandate" ] && { [ "${2:-}" = "init" ] || { log_error "usage: lets-code mandate init [--global]"; exit 1; }; mandate_init "${3:-}"; }
 case "${1:-}" in sessions|message) sessions_cli "$@" ;; esac

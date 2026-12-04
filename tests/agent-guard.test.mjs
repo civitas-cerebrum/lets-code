@@ -29,7 +29,7 @@ function check(name, got, want) {
 // Each load gets its own copy so module-level env reads see that load's env.
 let loads = 0;
 async function load(env) {
-	for (const k of ["LETS_CODE_AGENT_GUARD_ON", "LETS_CODE_BASH_TIMEOUT", "LETS_CODE_WRAP_TURNS", "LETS_CODE_WRAP_MINUTES", "LETS_CODE_AGENT_GUARD_LOG", "LETS_CODE_FIRM_STOP", "LETS_CODE_LOOP_NUDGE", "LETS_CODE_LOOP_STOP"]) delete process.env[k];
+	for (const k of ["LETS_CODE_AGENT_GUARD_ON", "LETS_CODE_BASH_TIMEOUT", "LETS_CODE_WRAP_TURNS", "LETS_CODE_WRAP_MINUTES", "LETS_CODE_AGENT_GUARD_LOG", "LETS_CODE_FIRM_STOP", "LETS_CODE_LOOP_NUDGE", "LETS_CODE_LOOP_STOP", "LETS_CODE_NEAR_NUDGE", "LETS_CODE_NEAR_STOP"]) delete process.env[k];
 	Object.assign(process.env, env);
 	const f = join(work, `agentguard-${loads++}.ts`);
 	writeFileSync(f, src);
@@ -383,6 +383,92 @@ for (const off of ["0", "off"]) {
 		check("loop: a batch of different calls: none blocked", [!!r1?.block, !!r2?.block], [false, false]);
 	}
 	{
+		// near repeats: the call varies, the answer does not. Note from the 5th such result, the 10th try is blocked.
+		const call = async (h, ctx, toolName, input, out, isError = false) => {
+			const id = `n${ids++}`;
+			const ev = { type: "tool_call", toolName, toolCallId: id, input };
+			const r = await h.handlers.tool_call(ev, ctx);
+			if (r?.block) { await h.handlers.tool_result({ type: "tool_result", toolName, toolCallId: id, input, content: [{ type: "text", text: r.reason }], isError: true }, ctx); return { blocked: true, note: false, reason: r.reason }; }
+			const res = await h.handlers.tool_result({ type: "tool_result", toolName, toolCallId: id, input, content: [{ type: "text", text: out }], isError }, ctx);
+			const txt = (res?.content ?? []).map((c) => c.text ?? "").join("");
+			return { blocked: false, note: /similar calls in a row/.test(txt), exact: /This exact call/.test(txt) };
+		};
+		const USAGE = "Give {agent, task}, {tasks:[...]} or {chain:[...]}. Agents: scout, worker";
+		{
+			// the subagent tool called without its arguments, only `wait` changing (21 calls in one session)
+			const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+			const ctx = loopCtx();
+			const seq = [];
+			for (let i = 0; i < 13; i++) seq.push(await call(h, ctx, "subagent", { action: "run", wait: 30 + i }, USAGE));
+			check("near: no note on the first four", seq.slice(0, 4).map((r) => r.note), [false, false, false, false]);
+			check("near: note from the 5th to the 9th", seq.slice(4, 9).map((r) => r.note), [true, true, true, true, true]);
+			check("near: nine run", seq.slice(0, 9).every((r) => !r.blocked), true);
+			check("near: the 10th try is blocked, and names the count", [seq[9].blocked, /9 similar calls/.test(seq[9].reason ?? "")], [true, true]);
+			check("near: three blocks in a row abort", ctx.aborted >= 1 && seq[11].blocked, true);
+			// the corrected call (other argument names) is not one of them
+			const g = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+			const c2 = loopCtx();
+			for (let i = 0; i < 9; i++) await call(g, c2, "subagent", { action: "run", wait: 30 + i }, USAGE);
+			check("near: the corrected call still runs", (await call(g, c2, "subagent", { action: "run", agent: "scout", task: "find the parser" }, "started")).blocked, false);
+		}
+		{
+			// bash: one listing asked three ways (13 of a session's 16 calls)
+			const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+			const ctx = loopCtx();
+			const forms = ["ls -la", "ls -la .", "ls -la /tmp/atom-dXBzLp", "ls -la ./"];
+			const seq = [];
+			for (let i = 0; i < 10; i++) seq.push(await call(h, ctx, "bash", { command: `${forms[i % 4]} ${" ".repeat(Math.floor(i / 4))}` }, "total 0\ndrwx------ 2 ay staff 64 .\n"));
+			check("near bash: note at the 5th, the 10th blocked", [seq[3].note, seq[4].note, seq[8].blocked, seq[9].blocked], [false, true, false, true]);
+		}
+		{
+			// similar commands whose results differ: reading a file in parts is not a loop
+			const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+			const ctx = loopCtx();
+			const seq = [];
+			for (let i = 0; i < 14; i++) seq.push(await call(h, ctx, "bash", { command: `sed -n ${i * 80 + 1},${i * 80 + 80}p src/parser.ts` }, `part ${i}`));
+			check("near: similar calls, different results: nothing", seq.some((r) => r.note || r.blocked), false);
+			// a search through four places with no hit each time stays below the note
+			const s4 = [];
+			for (const dir of ["src", "lib", "test", "docs"]) s4.push(await call(h, ctx, "bash", { command: `grep -rn "itemsMatching" ${dir}/` }, "(no output)"));
+			check("near: four searches without a hit: no note", s4.some((r) => r.note || r.blocked), false);
+			// different kinds of command that answer the same are no family
+			const mix = [];
+			for (let i = 0; i < 12; i++) mix.push(await call(h, ctx, "bash", { command: [`test -f a${i}.txt`, `git diff --quiet HEAD~${i}`, `wc -c < /dev/null${" ".repeat(i)}`][i % 3] }, "(no output)"));
+			check("near: different commands, same answer: nothing", mix.some((r) => r.blocked), false);
+		}
+		{
+			// a file change in between starts the count again; calls that write are no part of it
+			const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+			const ctx = loopCtx();
+			const seq = [];
+			for (let i = 0; i < 12; i++) {
+				seq.push(await call(h, ctx, "bash", { command: `python3 check.py --case ${i}` }, "FAILED: expected 4"));
+				if (i % 3 === 2) await call(h, ctx, "bash", { command: `sed -i 's/a${i}/b/' calc.py` }, "(no output)");
+			}
+			check("near: a file change every third call: nothing", seq.some((r) => r.note || r.blocked), false);
+			const w = [];
+			for (let i = 0; i < 12; i++) w.push(await call(h, ctx, "write", { path: `out/part${i}.md`, content: `part ${i}` }, "Successfully wrote to out/part.md"));
+			check("near: writes that answer alike: nothing", w.some((r) => r.note || r.blocked), false);
+		}
+		{
+			const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_NEAR_NUDGE: "off", LETS_CODE_NEAR_STOP: "0" });
+			const ctx = loopCtx();
+			const seq = [];
+			for (let i = 0; i < 14; i++) seq.push(await call(h, ctx, "subagent", { action: "run", wait: 30 + i }, USAGE));
+			check("near: both steps off: nothing", seq.some((r) => r.note || r.blocked), false);
+			const h2 = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_NEAR_NUDGE: "2", LETS_CODE_NEAR_STOP: "3" });
+			const s2 = [];
+			for (let i = 0; i < 4; i++) s2.push(await call(h2, loopCtx(), "subagent", { action: "run", wait: 30 + i }, USAGE));
+			check("near: thresholds from the environment", s2.map((r) => [r.note, r.blocked]), [[false, false], [true, false], [true, false], [false, true]]);
+			// a new prompt and compaction start it again
+			const h3 = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+			const c3 = loopCtx();
+			for (let i = 0; i < 9; i++) await call(h3, c3, "subagent", { action: "run", wait: 30 + i }, USAGE);
+			await h3.emit("before_agent_start", { prompt: "next task" });
+			check("near: a new prompt starts the count again", (await call(h3, c3, "subagent", { action: "run", wait: 99 }, USAGE)).blocked, false);
+		}
+	}
+	{
 		// polling: the same command whose output changes is not a loop
 		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
 		const ctx = loopCtx();
@@ -417,7 +503,7 @@ for (const off of ["0", "off"]) {
 	}
 	{
 		// thresholds: LETS_CODE_LOOP_STOP=0 never blocks, LETS_CODE_LOOP_NUDGE=0 adds no note
-		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_LOOP_STOP: "0", LETS_CODE_LOOP_NUDGE: "off" });
+		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1", LETS_CODE_LOOP_STOP: "0", LETS_CODE_LOOP_NUDGE: "off", LETS_CODE_NEAR_STOP: "0", LETS_CODE_NEAR_NUDGE: "off" });
 		const ctx = loopCtx();
 		const seq = []; for (let i = 0; i < 12; i++) seq.push(await step(h, ctx, A, "same"));
 		check("loop: both steps off: nothing", seq.some((r) => r.note || r.blocked), false);

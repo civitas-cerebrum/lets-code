@@ -217,7 +217,7 @@
 #                LETS_CODE_SESSIONS_AUTOTURN (1: an idle session starts a turn on a message)
 #                LETS_CODE_SESSION_TAG (true|false), LETS_CODE_METRICS (true|false), LETS_CODE_METRICS_LOG (<file>), LETS_CODE_AGENT_GUARD (true|false), LETS_CODE_GROUNDING (true|false), LETS_CODE_BASH_TIMEOUT (s, default 300, 0 = none),
 #                LETS_CODE_WRAP_TURNS (6, 0 = off), LETS_CODE_WRAP_MINUTES (5), LETS_CODE_FIRM_STOP (0|1), LETS_CODE_TEMPLATE_EFFORT (auto|neutral|off),
-#                LETS_CODE_LOOP_NUDGE (2), LETS_CODE_LOOP_STOP (2; 0 = off)
+#                LETS_CODE_LOOP_NUDGE (2), LETS_CODE_LOOP_STOP (2; 0 = off), LETS_CODE_NEAR_NUDGE (5), LETS_CODE_NEAR_STOP (9; 0 = off)
 #                LETS_CODE_OPENROUTER_PROVIDER (pin upstream providers, comma-separated, no fallbacks)
 # Needs: bash >= 3.2 (stock macOS is fine), curl, python3, pi CLI
 # (auto-installed on request).
@@ -6126,7 +6126,9 @@ TS
 #     LETS_CODE_LOOP_STOP): a subagent alternated two greps 213 times. For
 #     this rule a bash call that is not read-only counts as a file change:
 #     Inkling changes files through bash almost always (26 write, 17 edit,
-#     5,987 bash calls).
+#     5,987 bash calls). Similar calls that return one same result count
+#     too, later: a note from the 5th, the 10th try blocked
+#     (LETS_CODE_NEAR_NUDGE, LETS_CODE_NEAR_STOP).
 # LETS_CODE_AGENT_GUARD_LOG=<file> appends one JSON line per guard action.
 # Inert unless LETS_CODE_AGENT_GUARD_ON=1. Rewritten when its content changes.
 pi_write_agentguard_extension() {
@@ -6218,6 +6220,19 @@ pi_write_agentguard_extension() {
 //        20 results, and loop state is cleared on compaction and on a new prompt:
 //        in a long session the earlier result is far back or no longer in the
 //        context, and running the call again is not a loop.
+//      Near repeats: the call varies, the answer does not. Calls of one tool that are
+//      similar (bash: the same first word and most of the text or half of the words
+//      shared; other tools: the same argument names with at most one value changed)
+//      and return exactly the same result, with no file changed in between, count
+//      together: from the 5th such result a note (LETS_CODE_NEAR_NUDGE=5), and once 9
+//      are in the next try is blocked (LETS_CODE_NEAR_STOP=9), which counts towards
+//      the abort like any block. Calls that write are no part of it. In the logs of
+//      2,696 sessions (36,594 tool calls) every run of 5 or more was a loop: the
+//      subagent tool called without its arguments, only `wait` changing, 10 to 21
+//      times in 9 sessions; one listing as `ls -la`, `ls -la .`, `ls -la <the
+//      folder>` 16 times; 19 greps that all answered "done". Runs of 3 and 4 were
+//      often real work (a search through four folders with no hit), hence 5. The
+//      corrected call (`agent` and `task` given) has other argument names and runs.
 // Per-task state (tests passing, the wrap-up, the caps of rules 2, 5 and 6, loop
 // counts) starts again with each prompt: it was per session, so a second task in
 // the same session ran with the first one's caps spent.
@@ -6246,6 +6261,10 @@ const LOOP_NUDGE = loopKnob(process.env.LETS_CODE_LOOP_NUDGE, 2);
 const LOOP_STOP = loopKnob(process.env.LETS_CODE_LOOP_STOP, 2);
 const LOOP_ABORT = 3;
 const LOOP_RECENT = 20;
+// near repeats: similar calls that return the same result. Note from NEAR_NUDGE such results, block once
+// NEAR_STOP are in (the 10th try)
+const NEAR_NUDGE = loopKnob(process.env.LETS_CODE_NEAR_NUDGE, 5);
+const NEAR_STOP = loopKnob(process.env.LETS_CODE_NEAR_STOP, 9);
 const MAX_LENGTH_NUDGES = 3;
 const TEST_REMIND_EDITS = 3;
 const MAX_TEST_REMINDERS = 5;
@@ -6292,6 +6311,12 @@ const loopNote = (n: number) =>
 const loopBlock = (n: number) =>
 	`lets-code loop guard: this exact call already returned the same result ${n} times with no file changed; it is not run again. ` +
 	"Act on that result: change the code, run a different check, or finish with a summary. If you are waiting for something, wait in one call (sleep) or check another signal.";
+const nearNote = (n: number) =>
+	`[lets-code] ${n} similar calls in a row have now returned exactly this result with no file changed in between. ` +
+	"Varying the call is not changing the answer: act on this result, try a different kind of check, or finish with a summary.";
+const nearBlock = (n: number) =>
+	`lets-code loop guard: ${n} similar calls in a row returned the same result with no file changed; this one is not run. ` +
+	"A call of this kind will not tell you more: take a different approach (other arguments, another tool, read the tool's usage) or finish with a summary.";
 const loopBatchBlock = (n: number) =>
 	`lets-code loop guard: this exact call is already made ${n} times in this message; it is not run again. ` +
 	"One run tells you what the others would: wait for its result and act on it.";
@@ -6456,6 +6481,8 @@ export class Detector {
 	// the loop rule: per call signature, its last result, how many times in a row it came back unchanged,
 	// and when it last came (counted in results)
 	loops = new Map<string, { mutations: number; result: string; count: number; at: number }>();
+	// near repeats: per tool and result, the last call that returned it and how many similar calls in a row did
+	near = new Map<string, { mutations: number; count: number; at: number; inputs: unknown[] }>();
 	results = 0;
 	now: () => number;
 	constructor(now: () => number = () => Date.now()) {
@@ -6469,6 +6496,7 @@ export class Detector {
 		this.passing = false;
 		this.passTurn = this.passAt = null;
 		this.loops.clear();
+		this.near.clear();
 	}
 	/** How many times in a row this call returned the same result with no file change since (0: none, or too long ago). */
 	loopCount(sig: string): number {
@@ -6484,6 +6512,50 @@ export class Detector {
 		this.loops.delete(sig);
 		this.loops.set(sig, { mutations: this.mutations, result, count, at: ++this.results });
 		if (this.loops.size > 64) this.loops.delete(this.loops.keys().next().value as string);
+		return count;
+	}
+	/** True for two calls of one tool that differ a little: bash commands that start with the same word and share
+	 * most of their text or their words; for other tools the same argument names with at most one value changed
+	 * (`{action: "run", wait: 30}` and `wait: 60`, not the corrected call that adds `agent` and `task`). */
+	static similar(name: string, a: unknown, b: unknown): boolean {
+		if (name === "bash") {
+			const x = String((a as any)?.command ?? "").trim(), y = String((b as any)?.command ?? "").trim();
+			if (x === y) return true;
+			const wx = x.split(/\s+/), wy = y.split(/\s+/);
+			if (!x || !y || wx[0] !== wy[0]) return false;
+			let p = 0;
+			while (p < x.length && p < y.length && x[p] === y[p]) p++;
+			if (p >= 12 && p >= 0.6 * Math.min(x.length, y.length)) return true;
+			const sx = new Set(wx), all = new Set([...wx, ...wy]);
+			let both = 0;
+			for (const w of new Set(wy)) if (sx.has(w)) both++;
+			return both / all.size >= 0.5;
+		}
+		const oa = a && typeof a === "object" ? (a as Record<string, unknown>) : {}, ob = b && typeof b === "object" ? (b as Record<string, unknown>) : {};
+		const ka = Object.keys(oa).sort(), kb = Object.keys(ob).sort();
+		if (ka.length !== kb.length || ka.some((k, i) => k !== kb[i])) return false;
+		return ka.filter((k) => JSON.stringify(oa[k]) !== JSON.stringify(ob[k])).length <= 1;
+	}
+	/** How many similar calls in a row already returned one same result, with no file change since (for a call about to run). */
+	nearCount(name: string, input: unknown): number {
+		let n = 0;
+		for (const [k, e] of this.near) {
+			if (k.startsWith(name + "\0") && e.mutations === this.mutations && this.results - e.at < LOOP_RECENT && e.count > n && e.inputs.some((i) => Detector.similar(name, input, i))) n = e.count;
+		}
+		return n;
+	}
+	/** Records the result of a call that changed no file; returns how many similar calls in a row have now returned it.
+	 * Call after loopResult (which counts the result). */
+	nearResult(name: string, input: unknown, isError: boolean, text: string): number {
+		const key = name + "\0" + createHash("sha1").update((isError ? "E:" : "") + text).digest("hex");
+		const e = this.near.get(key);
+		const goes = !!e && e.mutations === this.mutations && this.results - e.at < LOOP_RECENT && e.inputs.some((i) => Detector.similar(name, input, i));
+		const count = goes ? e!.count + 1 : 1;
+		// the family's last few forms: `ls -la .` is like `ls -la`, and `ls -la <folder>` like either
+		const inputs = [...(goes ? e!.inputs : []), input].slice(-4);
+		this.near.delete(key);
+		this.near.set(key, { mutations: this.mutations, count, at: this.results, inputs });
+		if (this.near.size > 64) this.near.delete(this.near.keys().next().value as string);
 		return count;
 	}
 	toolCall(name: string, input: unknown): void {
@@ -6617,6 +6689,7 @@ export default function (pi: ExtensionAPI) {
 	// after a compaction the earlier results are no longer in the context: running a call again is not a loop
 	pi.on("session_compact", async () => {
 		d.loops.clear();
+		d.near.clear();
 		loopBlocks = 0;
 		log("loop-reset", { why: "compaction" });
 	});
@@ -6671,6 +6744,20 @@ export default function (pi: ExtensionAPI) {
 			}
 			return { block: true, reason: loopBlock(seen) };
 		}
+		// near repeats: the call varies, the answer does not (`{action: "run", wait: 30}`, then 60, 600: the
+		// same usage text 21 times; `ls -la`, `ls -la .`, `ls -la <the same folder>` 13 times)
+		const near = NEAR_STOP > 0 ? d.nearCount(event.toolName, event.input) : 0;
+		if (NEAR_STOP > 0 && near >= NEAR_STOP) {
+			loopBlocks++;
+			blocked.add(id);
+			log("near-block", { tool: event.toolName, count: near, blocks: loopBlocks });
+			if (loopBlocks >= LOOP_ABORT) {
+				log("loop-abort", { tool: event.toolName, count: near, blocks: loopBlocks });
+				if (ctx?.hasUI && ctx.ui) ctx.ui.notify(LOOP_ABORT_TEXT, "warning"); else console.error(`[lets-code] ${LOOP_ABORT_TEXT}`);
+				try { ctx?.abort?.(); } catch {}
+			}
+			return { block: true, reason: nearBlock(near) };
+		}
 		loopSigs.set(id, sig);
 		d.toolCall(event.toolName, event.input);
 		if (BASH_TIMEOUT > 0 && event.toolName === "bash" && event.input && event.input.timeout == null) {
@@ -6700,11 +6787,18 @@ export default function (pi: ExtensionAPI) {
 		loopSigs.delete(id);
 		if (sig !== undefined) {
 			const count = d.loopResult(sig, !!event.isError, text + imagesOf(event.content), event.toolName === "bash" && d.wrote ? 1 : 0);
-			if (count < 2) loopBlocks = 0;
+			// a call that wrote a file is no part of a near repeat (every write answers "Successfully wrote")
+			const wrote = event.toolName === "edit" || event.toolName === "write" || (event.toolName === "bash" && d.wrote);
+			const similar = wrote ? 1 : d.nearResult(event.toolName, event.input, !!event.isError, text + imagesOf(event.content));
+			if (count < 2 && similar < 2) loopBlocks = 0;
 			if (LOOP_NUDGE > 0 && count >= LOOP_NUDGE) {
 				log("loop-nudge", { tool: event.toolName, count });
 				const base = out ? out.content : Array.isArray(event.content) ? event.content : [];
 				out = { content: [...base, { type: "text", text: "\n" + loopNote(count) }] };
+			} else if (NEAR_NUDGE > 0 && similar >= NEAR_NUDGE) {
+				log("near-nudge", { tool: event.toolName, count: similar });
+				const base = out ? out.content : Array.isArray(event.content) ? event.content : [];
+				out = { content: [...base, { type: "text", text: "\n" + nearNote(similar) }] };
 			}
 		}
 		return out;

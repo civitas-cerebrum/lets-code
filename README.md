@@ -625,7 +625,11 @@ the wrap-up is advice, and the firm stop is opt-in.
   with no file changed in between, is a loop: the 2nd such result gets a
   note (`LETS_CODE_LOOP_NUDGE`, 2), the next try is blocked
   (`LETS_CODE_LOOP_STOP`, 2), and after 3 blocked calls in a row the run
-  is stopped (a subagent then ends and reports). `0` turns a step off. Other calls in between do not break a
+  is stopped (a subagent then ends and reports). `0` turns a step off.
+  Similar calls that return exactly the same result count together, later:
+  a note from the 5th (`LETS_CODE_NEAR_NUDGE`, 5) and the 10th try blocked
+  (`LETS_CODE_NEAR_STOP`, 9), as when a tool is called 20 times with only
+  `wait` changed and answers with its usage text each time. Other calls in between do not break a
   loop, unless one may have changed a file: an edit or write, or a bash
   call that is not read-only (read-only: `grep`, `rg`, `cat`, `ls`,
   `sed` without `-i`, `head`, `tail`, `wc`, `find` without

@@ -61,13 +61,9 @@
 #                                anthropic-messages | google-generative-ai
 #   lets-code --vision ...       model accepts images (default: auto-detected)
 #   lets-code --no-vision ...    force image input off (skips the probe)
-#   lets-code --thinking-level <l> thinking level, default: medium (measured best
-#                                default for Qwen3.8-27B); adaptive[:<l>] dials
-#                                medium -> low once tests pass, high on struggle
-#                                (auto-detected when the resident model thinks);
-#                                auto[:<l>] is dynamic thinking: off, raised to
-#                                the ceiling <l> (default high) in short bursts
-#                                when the output shows pi struggling
+#   lets-code --thinking-level <l> thinking level: off|minimal|low|medium|high|
+#                                xhigh|max, default: medium (measured best
+#                                default for Qwen3.8-27B)
 #   lets-code --insecure ...     skip TLS verification (self-signed certs)
 #   lets-code --mem-guard        launch with the memory guard on (default off)
 #   lets-code --no-mem-watch     launch without the RAM watcher
@@ -150,7 +146,8 @@
 #      the output limit cut off before any tool call, reminds pi to run its
 #      tests after several untested edits, requires executed checks (not
 #      reasoning) as verification, tells pi once to finish after its own
-#      tests have passed for a while, and runs the auto thinking level. Zero tokens unless a rule acts.
+#      tests have passed for a while, and stops a call that keeps returning
+#      the same result. Zero tokens unless a rule acts.
 #   8. optional features: mandate (off unless setup full/granular or
 #      MANDATE=true) — a role per session or subagent that says which tools,
 #      paths, command kinds, MCP servers and agents are allowed, asked about
@@ -220,8 +217,7 @@
 #                LETS_CODE_SESSIONS_AUTOTURN (1: an idle session starts a turn on a message)
 #                LETS_CODE_SESSION_TAG (true|false), LETS_CODE_METRICS (true|false), LETS_CODE_METRICS_LOG (<file>), LETS_CODE_AGENT_GUARD (true|false), LETS_CODE_GROUNDING (true|false), LETS_CODE_BASH_TIMEOUT (s, default 300, 0 = none),
 #                LETS_CODE_WRAP_TURNS (6, 0 = off), LETS_CODE_WRAP_MINUTES (5), LETS_CODE_FIRM_STOP (0|1), LETS_CODE_TEMPLATE_EFFORT (auto|neutral|off),
-#                LETS_CODE_BURST_TURNS (3), LETS_CODE_MAX_BURSTS (8)
-#                LETS_CODE_FINAL_REVIEW (auto|on|0), LETS_CODE_PLAN_BURST (0|1), LETS_CODE_PLAN_LEVEL (low)
+#                LETS_CODE_LOOP_NUDGE (2), LETS_CODE_LOOP_STOP (2; 0 = off)
 #                LETS_CODE_OPENROUTER_PROVIDER (pin upstream providers, comma-separated, no fallbacks)
 # Needs: bash >= 3.2 (stock macOS is fine), curl, python3, pi CLI
 # (auto-installed on request).
@@ -6102,7 +6098,8 @@ TS
 
 # -------------------------------------------------------------- agent guard
 # Rules for failure modes measured in pi sessions against a local thinking
-# model (2026-10 thinking-level benchmark, 48 sessions: 6 tasks x 4 levels x 2):
+# model (2026-10 thinking-level benchmark, 48 sessions: 6 tasks x 4 levels x 2;
+# 2026-12 review of the logs of 227 Inkling 2 Mini sessions):
 #   * bash calls get a default timeout (LETS_CODE_BASH_TIMEOUT, 300 s; 0 = none),
 #     named in the prompt section: pi's bash tool has none, and two sessions sat
 #     19 and 38 minutes on a script that never returned;
@@ -6124,16 +6121,12 @@ TS
 #   * after 3 source edits with no test run in between, pi is told to run its
 #     tests (up to 5 times): a refactor that broke a passing solution went 4
 #     edits and 4 minutes before the next test run;
-#   * dynamic thinking (--thinking-level auto[:<ceiling>]): off, raised to
-#     the ceiling for a burst when a struggle signal fires (the same tests
-#     still failing after 3 runs, more failures after a source edit, 2 failed
-#     edits in a row, 2 syntax errors, an identical call with no file change
-#     in between, 3 tool errors in a row, 40 turns without passing tests).
-#     The burst carries its reason as a one-line goal and ends when that
-#     reason is resolved, after LETS_CODE_BURST_TURNS turns (3), or when pi's
-#     tests pass; a new burst needs a new signal; at most LETS_CODE_MAX_BURSTS
-#     (8) per session. No signal fired on the easy tasks; every thrashing thinking-off
-#     session tripped one within 1-4 minutes.
+#   * a call that keeps returning the same result with no file changed gets a
+#     note, then is blocked, then the run is stopped (LETS_CODE_LOOP_NUDGE,
+#     LETS_CODE_LOOP_STOP): a subagent alternated two greps 213 times. For
+#     this rule a bash call that is not read-only counts as a file change:
+#     Inkling changes files through bash almost always (26 write, 17 edit,
+#     5,987 bash calls).
 # LETS_CODE_AGENT_GUARD_LOG=<file> appends one JSON line per guard action.
 # Inert unless LETS_CODE_AGENT_GUARD_ON=1. Rewritten when its content changes.
 pi_write_agentguard_extension() {
@@ -6144,7 +6137,8 @@ pi_write_agentguard_extension() {
 // Written by lets-code (agent guard); regenerated on launch, edits are overwritten.
 // Active only in a pi launched by lets-code with the agent guard on
 // (LETS_CODE_AGENT_GUARD_ON=1). Each rule answers a failure seen in pi
-// sessions against a local thinking model (2026-10 thinking-level benchmark):
+// sessions against a local thinking model (2026-10 thinking-level benchmark;
+// 2026-12 review of the logs of 227 Inkling 2 Mini sessions):
 //   1. bash calls without a timeout get one (LETS_CODE_BASH_TIMEOUT, default
 //      300 s; 0 or off disables it). pi's bash tool has no default, so a script
 //      that never returns (a self-written fuzzer, a parser stuck in a loop) idled
@@ -6163,25 +6157,14 @@ pi_write_agentguard_extension() {
 //      turns the note off. Thinking sessions that had already passed
 //      every hidden test kept refactoring for another 20+ minutes, and one
 //      broke a passing solution while doing so.
-//   4. dynamic thinking (LETS_CODE_THINKING_AUTO=<ceiling>): the level is a
-//      ceiling, not a setting. Thinking starts off and is raised to the
-//      ceiling only for a short burst when a strong struggle signal fires:
-//      the same tests still failing after 3 runs, more failures after a
-//      source edit (with the tests untouched), 2 failed edits in a row, 2 syntax
-//      errors in real files (a broken heredoc script does not count), an identical tool call
-//      with no file change in between, 3 tool errors in a row, or 40 turns
-//      without passing tests. The burst carries the reason as a one-line
-//      goal plus "state a hypothesis, then confirm it by running code" (bursts
-//      under the neutral template instruction used ~1k chars of their budget),
-//      ends as soon as that reason is resolved (the edit succeeds, the
-//      failures drop, a file changes...), after LETS_CODE_BURST_TURNS turns
-//      (default 3), or when the model's tests pass, and a new burst needs a
-//      new signal. At most LETS_CODE_MAX_BURSTS bursts per session (default
-//      8). Falling failure counts and single failures never escalate. In the
-//      benchmark these signals never fired on easy tasks, and every thrashing
-//      thinking-off session tripped one within its first 1-5 minutes; the
-//      earlier "stay raised until tests pass" rule turned such sessions into
-//      40-minute polishing runs.
+//   4. firm stop (off by default, LETS_CODE_FIRM_STOP=1): if the model keeps calling
+//      tools for 6 turns or 4 minutes after the wrap-up note with its tests still passing
+//      and no file edited since, it is told once to stop and summarise. In wave 10 a session solved its task at 9 minutes, got
+//      the wrap-up at 17, then spent 13 more minutes hand-tracing expected outputs
+//      for one detail (and getting them wrong) without editing anything.
+//      It never fires while the last executed command failed (incl. a syntax
+//      or indentation error): in wave 12 it told a model to stop right after its
+//      sed edit broke the file, and the session ended at 0/23 from 20/23.
 //   5. after 3 source edits without a test run in between, the model is told
 //      to run its tests. A refactor that broke a passing solution (22/22 to
 //      14/22 hidden tests) went 4 edits and 4 minutes before the next test run.
@@ -6193,76 +6176,58 @@ pi_write_agentguard_extension() {
 //      rewriting scripts. If it tries to finish with source edits that no
 //      executed command has seen, or right after an executed check reported
 //      a failure, it gets one continuation asking for a real run (up to 2).
-//   8. final review (LETS_CODE_FINAL_REVIEW=auto|on|0; auto, the default, means
-//      dynamic mode and only after at least one burst): when the model is about
-//      to finish with its tests passing, it gets one turn (at the ceiling in
-//      dynamic mode) to verify each task rule against an executed test. It is
-//      verification only: a failing new test is checked against the task first,
-//      and no bursts fire after it starts (in round 8 a review-written test with
-//      a wrong expectation made the model "fix" correct code twice). Most hidden-test misses in the benchmark were rules
-//      stated in the task that the model never tested (one rule alone failed in
-//      8 of 19 hard runs, at every thinking level), and mid-debug bursts never
-//      revisit the task statement.
-//   9. optional plan burst (dynamic mode, LETS_CODE_PLAN_BURST=1): thinking at
-//      LETS_CODE_PLAN_LEVEL (default low: a 2k budget and a brief-thinking template
-//      instruction) for the first turn(s), until the first source file is written
-//      (at most 2 turns), plus a prompt line asking for a rule-by-rule test plan.
-//      At the ceiling a single plan turn thought 27-54k chars.
-//  10. dynamic mode also bursts once when half or more of the tests (and at least
-//      5) fail in one of the first two test runs: the draft is broadly wrong, and thinking off
-//      then fixes it one failure at a time (one session took 29 turns to get
-//      there before an unrelated burst triggered the rewrite).
-//      Fixed medium's advantage over dynamic was up-front design: task rules
-//      handled before any test failed, which reactive bursts never revisit.
-//   7. (moved: the thinking replay window is disposable thinking's, a module
-//      of its own that works with the agent guard off)
-//  11. adaptive thinking (LETS_CODE_THINKING_BASE / LETS_CODE_THINKING_DOWN, set by
-//      lets-code's default `adaptive` level to medium / off): outside bursts the level
-//      rests at BASE while the task is unsolved and dials DOWN once the model's own
-//      tests pass (back to BASE if they fail again). Fixed medium wrote the strongest
-//      first drafts but kept thinking through verification; plain dynamic (rest at
-//      off) thought 5-40% as much but needed far more turns to converge.
-//  14. adaptive dials down only after a turn with no source edit following the green
-//      run, and (lets-code default) to low rather than off: in wave 11 visible
-//      tests went green 2-7 minutes before the last hidden fixes, and at off the
-//      model finished despite its own check printing a wrong sort order.
-//  15. only runs of the tests count (a test runner, or a file named like a test):
-//      failure counts printed by the model's own probe or fuzz scripts change no level
-//      and fire no signal; in wave 13 a fuzzer's "fails: 16" raised a false burst.
-//  13. test detection also reads runs of a test file that print no known summary:
-//      exit 0 plus "pass" is green, an AssertionError is red; "40 turns without
-//      passing tests" waits for at least one recognised test run. In wave 10b the
+//      A failure is a failing test run, or a failure marker (FAIL, a traceback)
+//      printed by a test run or by a command that exited non-zero: the word
+//      FAIL in the output of a command that succeeded (a grep hit, a log read)
+//      is not one.
+//      Rules 5 and 6 count edit and write calls only, not edits made through
+//      bash: counted there, rule 5 reminded 25 of 58 one-function sessions that
+//      had run a check after every change (a scratch file cannot be told from
+//      source, nor the model's own check from a test run), and rule 6 gave a
+//      false "no code has been executed" in a real session.
+//   7. only runs of the tests count (a test runner, or a file named like a test):
+//      failure counts printed by the model's own probe or fuzz scripts are neither
+//      a passing nor a failing test run; in wave 13 a fuzzer's "fails: 16" was read
+//      as 16 failing tests.
+//   8. test detection also reads runs of a test file that print no known summary:
+//      exit 0 plus "pass" is green, an AssertionError is red. In wave 10b the
 //      guard saw no test result in two sessions ("all inline tests passed"), so
-//      adaptive never dialed down and raised a false 40-turn burst.
-//  15. the firm stop never fires while the last executed command failed (incl. a syntax
-//      or indentation error): in wave 12 it told a model to stop right after its
-//      sed edit broke the file, and the session ended at 0/23 from 20/23.
-//  12. firm stop (off by default, LETS_CODE_FIRM_STOP=1): if the model keeps calling
-//      tools for 6 turns or 4 minutes after the wrap-up note with its tests still passing
-//      and no file edited since, it is told once to stop and summarise. In wave 10 an adaptive session solved its task at 9 minutes, got
-//      the wrap-up at 17, then spent 13 more minutes hand-tracing expected outputs
-//      for one detail (and getting them wrong) without editing anything.
-//  16. loops, at every thinking level (dynamic or fixed, top session or subagent): the
+//      the wrap-up never came.
+//   9. loops, at every thinking level (top session or subagent): the
 //      same tool call (same tool, same input) returning the same result as its last
-//      run with no file edited in between counts as a loop. At the 3rd such result
-//      the result gets a note (LETS_CODE_LOOP_NUDGE); from the 5th the call is
-//      blocked (LETS_CODE_LOOP_STOP); after 3 blocked calls in a row with no new
+//      run with no file changed in between counts as a loop. The 2nd such result
+//      gets a note (LETS_CODE_LOOP_NUDGE=2) and the 3rd try is blocked
+//      (LETS_CODE_LOOP_STOP=2: blocked once 2 identical results are in; the owner's
+//      call, 2026-12-03, was 3rd / 5th); after 3 blocked calls in a row with no new
 //      result between them the run is aborted, so a subagent ends and reports. Other
 //      calls in between do not break the loop: an Inkling 2 Mini subagent alternated
 //      two greps of one log, both answering "DONE itemsMatching", 213 times in 2
 //      minutes until killed. Polling whose output changes is not a loop. 0 turns a step off.
+//      Three fixes keep the rule from firing on work that is not a loop:
+//      - a file change is an edit or write, or a bash call that is not read-only
+//        (read-only: only grep, rg, cat, ls, sed without -i, head, tail, wc, find
+//        without -delete/-exec, git log/status/diff/show/branch, echo, pwd, stat,
+//        file, which and the like, with no output redirected into a file; when
+//        unsure it counts as a write, which only starts the counts again). Inkling
+//        edits through bash (26 write and 17 edit calls against 5,987 bash calls),
+//        so a rerun after a sed -i or a heredoc rewrite looked like "no file changed".
+//      - an image in a result is compared by a hash of its data: every image read
+//        returns the same text ("Read image file [image/png]"), so render, read,
+//        tweak, render again, read again looked like a loop.
+//      - a count goes on only while the last identical result is among the last
+//        20 results, and loop state is cleared on compaction and on a new prompt:
+//        in a long session the earlier result is far back or no longer in the
+//        context, and running the call again is not a loop.
+// Per-task state (tests passing, the wrap-up, the caps of rules 2, 5 and 6, loop
+// counts) starts again with each prompt: it was per session, so a second task in
+// the same session ran with the first one's caps spent.
 // Apart from that prompt section, nothing is added unless a rule acts.
 // LETS_CODE_AGENT_GUARD_LOG=<file> appends one JSON line per guard action.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { createHash } from "node:crypto";
 import { appendFileSync } from "node:fs";
 
 const ACTIVE = process.env.LETS_CODE_AGENT_GUARD_ON === "1";
-const AUTO = (process.env.LETS_CODE_THINKING_AUTO ?? "").trim();
-// adaptive thinking: the level to rest at while the task is unsolved (BASE) and once the model's own
-// tests pass (DOWN). Plain dynamic mode rests at off throughout; adaptive (lets-code's default) rests at
-// medium until the tests pass, then dials down to off, and bursts up to AUTO when it struggles.
-const BASE = (process.env.LETS_CODE_THINKING_BASE ?? "off").trim() || "off";
-const DOWN = (process.env.LETS_CODE_THINKING_DOWN ?? "off").trim() || "off";
 const OFF_WORDS = ["0", "off", "false", "no"];
 const BASH_TIMEOUT_RAW = (process.env.LETS_CODE_BASH_TIMEOUT ?? "").trim().toLowerCase();
 // 0 means no default timeout: bash calls run as long as the model's own timeout, or unbounded
@@ -6273,34 +6238,24 @@ const WRAP_TURNS = OFF_WORDS.includes(WRAP_TURNS_RAW) ? 0 : Math.max(1, Number(W
 // the firm stop "make no further tool calls" is opt-in: on its own it ended sessions that were still working (#75)
 const FIRM_STOP = ["1", "on", "true", "yes"].includes((process.env.LETS_CODE_FIRM_STOP ?? "").trim().toLowerCase());
 const WRAP_MS = Math.max(1, Number(process.env.LETS_CODE_WRAP_MINUTES) || 5) * 60_000;
-const BURST_TURNS = Math.max(1, Number(process.env.LETS_CODE_BURST_TURNS) || 3);
-const MAX_BURSTS = Math.max(0, Number(process.env.LETS_CODE_MAX_BURSTS ?? 8));
 const LOG = lcwNative(process.env.LETS_CODE_AGENT_GUARD_LOG ?? "");
-// the loop rule (16): note at LOOP_NUDGE identical results, block from LOOP_STOP, abort after LOOP_ABORT blocks
+// the loop rule (9): note at LOOP_NUDGE identical results, block from LOOP_STOP, abort after LOOP_ABORT blocks
+// in a row; a count goes on while the last identical result is among the last LOOP_RECENT
 const loopKnob = (v: string | undefined, dflt: number) => { const r = (v ?? "").trim().toLowerCase(); return OFF_WORDS.includes(r) ? 0 : Math.max(1, Math.floor(Number(r)) || dflt); };
-const LOOP_NUDGE = loopKnob(process.env.LETS_CODE_LOOP_NUDGE, 3);
-const LOOP_STOP = loopKnob(process.env.LETS_CODE_LOOP_STOP, 5);
+const LOOP_NUDGE = loopKnob(process.env.LETS_CODE_LOOP_NUDGE, 2);
+const LOOP_STOP = loopKnob(process.env.LETS_CODE_LOOP_STOP, 2);
 const LOOP_ABORT = 3;
+const LOOP_RECENT = 20;
 const MAX_LENGTH_NUDGES = 3;
 const TEST_REMIND_EDITS = 3;
 const MAX_TEST_REMINDERS = 5;
 const WRAP_MIN_MS = 2 * 60_000;
 const MAX_VERIFY_NUDGES = 2;
-const MAX_ACT_NUDGES_PER_BURST = 1;
-const PLAN = (process.env.LETS_CODE_PLAN_BURST ?? "0").trim() === "1";
-const PLAN_MAX_TURNS = 2;
-// the plan turn runs at a bounded level: at the ceiling it thought 27-54k chars (10-15 min on a slow server)
-const PLAN_LEVEL = (process.env.LETS_CODE_PLAN_LEVEL ?? "low").trim();
-const PLAN_SECTION =
-	"Plan first (lets-code): before writing code, list every rule the task states, one line each, with the test " +
-	"you will write for it. Then implement, and make sure each listed rule has an executed test.";
-const REVIEW_MODE = (process.env.LETS_CODE_FINAL_REVIEW ?? "auto").trim().toLowerCase();
-const REVIEW_OFF = ["0", "off", "false", "no"].includes(REVIEW_MODE);
-const REVIEW_ALWAYS = ["on", "1", "true", "yes", "always"].includes(REVIEW_MODE);
 // a bash command that executes code, as opposed to reading or listing files
 // (Windows forms too: py, python.exe, pwsh/powershell, cmd /c, .\x.exe)
 const EXEC_RE = /(^|[\s;&|(])((python3?|py|pytest|node|npm|npx|pnpm|yarn|bun|deno|go|cargo|make|ruby|rspec|java|mvn|gradle|dotnet|php|perl|bash|sh|pwsh|powershell|cmd)(\.exe)?|\.[\/\\][\w.\/\\-]+)(\s|$)/;
-const FAILURE_RE = /\b(FAIL(ED)?|MISMATCH|AssertionError|SyntaxError|IndentationError|Traceback \(most recent call last\))\b/;
+// (the traceback line ends in "):", so it sits outside the word boundaries: inside them it never matched)
+const FAILURE_RE = /\b(FAIL(ED)?|MISMATCH|AssertionError|SyntaxError|IndentationError)\b|Traceback \(most recent call last\)/;
 const TEST_PATH_RE = /(^|[\/_.-])tests?([\/_.-]|$)/i;
 // documentation or text files: editing them is not a source change the verify nudge should chase
 const NONCODE_RE = /\.(md|markdown|rst|txt|org|adoc|tex|csv)$/i;
@@ -6337,24 +6292,113 @@ const loopNote = (n: number) =>
 const loopBlock = (n: number) =>
 	`lets-code loop guard: this exact call already returned the same result ${n} times with no file changed; it is not run again. ` +
 	"Act on that result: change the code, run a different check, or finish with a summary. If you are waiting for something, wait in one call (sleep) or check another signal.";
+const loopBatchBlock = (n: number) =>
+	`lets-code loop guard: this exact call is already made ${n} times in this message; it is not run again. ` +
+	"One run tells you what the others would: wait for its result and act on it.";
 const LOOP_ABORT_TEXT = "lets-code loop guard: the model kept repeating calls that return the same result; the run is stopped.";
 const STOP_AFTER_TURNS = 6;
 const STOP_AFTER_MS = 4 * 60_000;
 const VERIFY_TEXT =
 	"[lets-code] You are about to finish, but no code has been executed since your last source change. " +
 	"Run the tests and any checks the task requires now, and base your summary on their actual output.";
-const REVIEW_TEXT =
-	"[lets-code] Final review before you finish. This is a verification step, not a refactor. Re-read the original task " +
-	"statement and list every rule it states, one line each, with the executed test that covers it. For each rule without " +
-	"such a test, write that test and run it. If a new test fails, first check its expected value against the task " +
-	"statement (and real Python where semantics are involved): fix the test if the expectation was wrong, and change source " +
-	"only for a rule the task clearly states. Then run the full test suite once more; you may finish only after a green run " +
-	"that comes after this review.";
-const AFTER_REVIEW_TEXT =
-	"[lets-code] Run the full test suite once more now: finishing needs a green run after the final review.";
 const FAILED_CHECK_TEXT =
 	"[lets-code] You are about to finish, but the last command you executed reported a failure. " +
 	"Fix it, or rerun to show it is resolved, before finishing.";
+
+// --- reading a bash command: the loop rule's file changes
+type Seg = { words: string[]; redirects: string[] };
+/** A bash command as simple commands: their words (unquoted) and the files they redirect output into.
+ * `unsure` is set for what this cannot follow (command substitution, a heredoc). Heredoc bodies are skipped. */
+export function shellSegments(command: string): { segs: Seg[]; unsure: boolean } {
+	const segs: Seg[] = [];
+	let seg: Seg = { words: [], redirects: [] };
+	let unsure = false, word = "", has = false, redirect = false;
+	const pending: string[] = [];   // heredoc delimiters whose body starts at the next newline
+	const endWord = () => {
+		if (has) { (redirect ? seg.redirects : seg.words).push(word); redirect = false; }
+		word = ""; has = false;
+	};
+	const endSeg = () => { endWord(); if (seg.words.length || seg.redirects.length) segs.push(seg); seg = { words: [], redirects: [] }; };
+	const s = command;
+	for (let i = 0; i < s.length; i++) {
+		const c = s[i];
+		if (c === "\\" && i + 1 < s.length) { word += s[++i]; has = true; continue; }
+		if (c === "'") { const j = s.indexOf("'", i + 1); const e = j < 0 ? s.length : j; word += s.slice(i + 1, e); has = true; i = e; continue; }
+		if (c === '"') {
+			let j = i + 1;
+			for (; j < s.length && s[j] !== '"'; j++) {
+				if (s[j] === "\\" && j + 1 < s.length) { word += s[++j]; continue; }
+				if (s[j] === "`" || (s[j] === "$" && s[j + 1] === "(")) unsure = true;
+				word += s[j];
+			}
+			has = true; i = j; continue;
+		}
+		if (c === "`" || (c === "$" && s[i + 1] === "(") || ((c === "<" || c === ">") && s[i + 1] === "(")) { unsure = true; word += c; has = true; continue; }
+		if (c === "<" && s[i + 1] === "<" && s[i + 2] !== "<") {
+			// a heredoc: its body is data for the command, not shell
+			const m = /^<<-?\s*(['"]?)([\w.-]+)\1/.exec(s.slice(i));
+			endWord();
+			if (m) { pending.push(m[2]); i += m[0].length - 1; } else { unsure = true; i++; }
+			unsure = true;
+			continue;
+		}
+		if (c === "\n") {
+			endSeg();
+			while (pending.length) {
+				const delim = pending.shift() as string;
+				const rest = s.slice(i + 1);
+				const m = new RegExp(`^[ \\t]*${delim.replace(/[.\\-]/g, "\\$&")}[ \\t]*$`, "m").exec(rest);
+				const end = m ? m.index + m[0].length : rest.length;
+				i += end + (m ? 1 : 0);
+			}
+			continue;
+		}
+		if (c === ">") {
+			// 2>&1 and >&2 copy a descriptor; the rest write a file
+			if (has && /^\d+$/.test(word)) { word = ""; has = false; } else if (has && word === "&") { word = ""; has = false; } else endWord();
+			if (s[i + 1] === ">" || s[i + 1] === "|") i++;
+			if (s[i + 1] === "&") { i++; while (/[\d-]/.test(s[i + 1] ?? "")) i++; if (/[^\s;&|<>()]/.test(s[i + 1] ?? "")) redirect = true; continue; }
+			redirect = true;
+			continue;
+		}
+		if (c === "<") { endWord(); redirect = false; while (s[i + 1] === " ") i++; while (i + 1 < s.length && /[^\s;&|<>()]/.test(s[i + 1])) i++; continue; }
+		if (c === "&" && s[i + 1] === ">") { endWord(); continue; }
+		if (c === ";" || c === "|" || c === "&" || c === "(" || c === ")" || c === "{" || c === "}") { endSeg(); continue; }
+		if (c === " " || c === "\t" || c === "\r") { endWord(); continue; }
+		word += c; has = true;
+	}
+	endSeg();
+	return { segs, unsure };
+}
+
+// commands that only read: a call made of these alone changes no file
+const READ_ONLY = new Set(["grep", "egrep", "fgrep", "rg", "cat", "ls", "head", "tail", "wc", "find", "echo", "printf", "pwd", "stat", "file", "which", "sed", "git", "cd", "sort", "uniq", "cut", "tr", "nl", "du", "tree", "basename", "dirname", "realpath", "date", "sleep", "true", "diff", "test", "["]);
+const GIT_READ = new Set(["log", "status", "diff", "show", "branch", "rev-parse", "ls-files", "blame", "grep"]);
+const FIND_WRITES = new Set(["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]);
+const realFile = (p: string) => p !== "" && !/^\/dev\/(null|stdout|stderr|tty|fd\/\d+)$/.test(p);
+function readOnlySeg(w: string[]): boolean {
+	const cmd = w[0], args = w.slice(1);
+	if (!READ_ONLY.has(cmd)) return false;
+	if (cmd === "sed") return !args.some((a) => /^-[a-zA-Z]*i/.test(a) || a.startsWith("--in-place"));
+	if (cmd === "find") return !args.some((a) => FIND_WRITES.has(a));
+	if (cmd === "git") {
+		let i = 0;
+		while (args[i] === "-C" || args[i] === "-c") i += 2;
+		while (args[i]?.startsWith("--no-pager")) i++;
+		const sub = args[i], rest = args.slice(i + 1);
+		if (!GIT_READ.has(sub ?? "")) return false;
+		if (rest.some((a) => a.startsWith("--output"))) return false;
+		// git branch <name> creates, -d/-m/-u change: only the listing forms read
+		if (sub === "branch") return rest.every((a) => /^(-a|-r|-v|-vv|--all|--remotes|--list|--show-current|--no-color|--merged|--no-merged|--contains)$/.test(a));
+		return true;
+	}
+	return true;
+}
+/** True when a bash command may change a file: anything not known to be read-only, or with output redirected into a file. */
+export function bashWrites(command: string): boolean {
+	const { segs, unsure } = shellSegments(command);
+	return unsure || segs.some((seg) => seg.redirects.some(realFile) || (seg.words.length > 0 && !readOnlySeg(seg.words)));
+}
 
 /** Failing-test count reported by a test-like tool output: 0 = all passed, null = not a test run.
  * Several summaries can appear in one output ("130 pass, 1 fail" then "error tests: 0 failures");
@@ -6392,37 +6436,8 @@ function baseStatus(txt: string): number | null {
 	return null;
 }
 
-/** Total test count reported by a test-like output, or null when it cannot be read. */
-export function testTotal(txt: string): number | null {
-	let m = /Ran (\d+) tests?/.exec(txt);
-	if (m) return Number(m[1]);
-	m = /(\d+) passed(?:, | and )(\d+) failed/.exec(txt) ?? /(\d+)[ \t]+pass(?:ed)?,[ \t]*(\d+)[ \t]+fail/i.exec(txt);
-	if (m) return Number(m[1]) + Number(m[2]);
-	m = /(\d+) failed, (\d+) passed/.exec(txt);
-	if (m) return Number(m[1]) + Number(m[2]);
-	m = /(\d+)\/(\d+) (?:cases|tests|checks)? ?(?:passed|ok)/i.exec(txt);
-	if (m) return Number(m[2]);
-	return null;
-}
-
-/** A struggle signal: why thinking was raised, and the condition that ends the burst. */
-export interface Trigger {
-	why: string;
-	goal: string;
-	resolved: (d: Detector) => boolean;
-}
-
-/** Struggle signals, fed from tool calls, tool results and turn ends. */
+/** What the rules need to know about the session, fed from tool calls, tool results and turn ends. */
 export class Detector {
-	turns = 0;
-	editStreak = 0;
-	errStreak = 0;
-	syntax = 0;
-	repeats = 0;
-	best: number | null = null;
-	noImprove = 0;
-	regression = false;
-	lastFailing: number | null = null;
 	passing = false;
 	passTurn: number | null = null;
 	passAt: number | null = null;
@@ -6434,45 +6449,40 @@ export class Detector {
 	lastExec = 0;
 	lastExecFailed = false;
 	lastOkEdit = 0;
-	lastCleanExec = 0;
-	lastOkResult = 0;
-	lastTestEdit = 0;
-	testRuns = 0;
-	draftWrong = false;
-	draftChecked = false;
-	lastTotal: number | null = null;
 	pendingExec = false;
 	lastCommand = "";
-	recentCalls: { sig: string; mutations: number }[] = [];
-	// the loop rule: per call signature, its last result and how many times in a row it came back unchanged.
-	// Kept apart from repeats and reset(): it acts at every level and survives bursts.
-	loops = new Map<string, { mutations: number; result: string; count: number }>();
+	// true when the last result was a bash call that may have changed a file
+	wrote = false;
+	// the loop rule: per call signature, its last result, how many times in a row it came back unchanged,
+	// and when it last came (counted in results)
+	loops = new Map<string, { mutations: number; result: string; count: number; at: number }>();
+	results = 0;
 	now: () => number;
 	constructor(now: () => number = () => Date.now()) {
 		this.now = now;
 	}
-	/** Clears the struggle counters; test pass state and edit tracking are kept. */
-	reset(): void {
-		this.turns = this.editStreak = this.errStreak = this.syntax = this.repeats = this.noImprove = 0;
-		this.regression = false;
-		this.recentCalls = [];
-		this.best = null;
-	}
 	static sig(name: string, input: unknown): string {
 		return name + ":" + JSON.stringify(input);
 	}
-	/** How many times in a row this call returned the same result with no file change since (0: none). */
+	/** A new prompt: what the last task left (tests passing, loop counts) says nothing about this one. Edit tracking is kept. */
+	newTask(): void {
+		this.passing = false;
+		this.passTurn = this.passAt = null;
+		this.loops.clear();
+	}
+	/** How many times in a row this call returned the same result with no file change since (0: none, or too long ago). */
 	loopCount(sig: string): number {
 		const l = this.loops.get(sig);
-		return l && l.mutations === this.mutations ? l.count : 0;
+		return l && l.mutations === this.mutations && this.results - l.at < LOOP_RECENT ? l.count : 0;
 	}
-	/** Records a result of the call `sig`; returns how many times in a row it has now come back the same. */
-	loopResult(sig: string, isError: boolean, text: string): number {
+	/** Records a result of the call `sig`; returns how many times in a row it has now come back the same.
+	 * `own`: file changes this call made itself (a bash call that writes); they do not break its own count. */
+	loopResult(sig: string, isError: boolean, text: string, own = 0): number {
 		const result = (isError ? "E:" : "") + text;
 		const l = this.loops.get(sig);
-		const count = l && l.mutations === this.mutations && l.result === result ? l.count + 1 : 1;
+		const count = l && l.mutations === this.mutations - own && l.result === result && this.results - l.at < LOOP_RECENT ? l.count + 1 : 1;
 		this.loops.delete(sig);
-		this.loops.set(sig, { mutations: this.mutations, result, count });
+		this.loops.set(sig, { mutations: this.mutations, result, count, at: ++this.results });
 		if (this.loops.size > 64) this.loops.delete(this.loops.keys().next().value as string);
 		return count;
 	}
@@ -6481,16 +6491,14 @@ export class Detector {
 			this.lastCommand = String((input as any)?.command ?? "");
 			this.pendingExec = EXEC_RE.test(this.lastCommand);
 		}
-		const sig = Detector.sig(name, input);
-		// identical call with no file change since: the model is going in circles
-		if (this.recentCalls.some((c) => c.sig === sig && c.mutations === this.mutations)) this.repeats++;
-		this.recentCalls = [...this.recentCalls, { sig, mutations: this.mutations }].slice(-4);
 	}
 	/** Returns the failing-test count when the result was a test run. */
-	toolResult(name: string, isError: boolean, text: string, path = ""): number | null {
+	toolResult(name: string, isError: boolean, text: string, path = "", command?: string): number | null {
+		// the result's own command where the caller has it: in a batch, lastCommand is the last one called
+		const cmd = command ?? this.lastCommand;
 		// only a run of the tests counts: "fails: 16" from the model's own probe or fuzz script is
-		// exploration, and counting it raised false struggle bursts (benchmark wave 13)
-		const testRun = name === "bash" && TEST_RUN_RE.test(this.lastCommand);
+		// exploration, not a failing test run (benchmark wave 13)
+		const testRun = name === "bash" && TEST_RUN_RE.test(cmd);
 		let failing = testRun ? testStatus(text) : null;
 		// a run of a test file with no recognisable summary: its exit status and output decide
 		// (seen in benchmark wave 10: "all inline tests passed", or a bare AssertionError traceback)
@@ -6499,57 +6507,28 @@ export class Detector {
 			else if (isError && /\bAssertionError\b/.test(text)) failing = 1;
 		}
 		this.seq++;
-		// a failing test run or a failing assertion script exits non-zero; that is progress tracking, not a tool error
-		const scriptSlip = name === "bash" && /File "<(stdin|string)>"/.test(text) && /\b(SyntaxError|IndentationError)\b/.test(text);
-		const testFileEdit = (name === "edit" || name === "write") && TEST_PATH_RE.test(path);
-		const realError = isError && failing === null && !scriptSlip && !testFileEdit && !text.trim().startsWith("(no output)") && !(name === "bash" && /\bAssertionError\b/.test(text));
-		this.errStreak = realError ? this.errStreak + 1 : 0;
-		if (!realError) this.lastOkResult = this.seq;
-		if (name === "edit" && !TEST_PATH_RE.test(path)) this.editStreak = isError ? this.editStreak + 1 : 0;
-		const hasSyntax = /\b(SyntaxError|IndentationError)\b/.test(text);
-		// a broken throwaway script (heredoc or -c: File "<stdin>" / "<string>") is a quoting slip, not a
-		// struggle with the code; only syntax errors in real files count toward the signal
-		const syntaxFile = /File "([^"]+)", line \d+[^\n]*\n(?:[^\n]*\n){0,3}?\s*(?:SyntaxError|IndentationError)/.exec(text)?.[1] ?? "";
-		if (hasSyntax && !/^<(stdin|string)>$/.test(syntaxFile) && !/File "<(stdin|string)>"/.test(text) && !TEST_PATH_RE.test(syntaxFile)) this.syntax++;
 		const editedSource = (name === "edit" || name === "write") && !isError;
 		if (editedSource) {
 			this.mutations++;
 			this.lastOkEdit = this.seq;
-			if (TEST_PATH_RE.test(path)) {
-				this.lastTestEdit = this.seq;
-			} else if (!NONCODE_RE.test(path)) {
+			if (!TEST_PATH_RE.test(path) && !NONCODE_RE.test(path)) {
 				this.editsSinceTest++;
 				this.lastSourceEdit = this.seq;
 			}
 		}
-		const executed = name === "bash" && this.pendingExec;
+		// the loop rule only: bash is how most files change, so a call that is not read-only may have changed one.
+		// The test reminder (5) and the finish check (6) count edit and write calls alone: a scratch file cannot be
+		// told from source, nor the model's own check from a test run (cards/b2, 2026-12-04).
+		this.wrote = name === "bash" && bashWrites(cmd);
+		if (this.wrote) this.mutations++;
+		const executed = name === "bash" && (command !== undefined ? EXEC_RE.test(command) : this.pendingExec);
 		if (executed) {
-			this.lastExecFailed = failing !== 0 && (failing !== null || FAILURE_RE.test(text));
-			if (!hasSyntax) this.lastCleanExec = this.seq;
+			// a failure marker counts from a test run or a command that exited non-zero: "FAIL" in the
+			// output of a command that succeeded (a grep hit, a log read) is not a failed check
+			this.lastExecFailed = failing !== null ? failing > 0 : (testRun || isError) && FAILURE_RE.test(text);
 			this.pendingExec = false;
 		}
 		if (failing !== null) {
-			this.testRuns++;
-			const total = testTotal(text);
-			this.lastTotal = total;
-			// the first test runs decide whether the draft is broadly right: half or more failing means a design
-			// problem, which patching one failure at a time (thinking off) fixes slowly
-			if (!this.draftChecked && this.testRuns <= 2 && total !== null && failing >= 5 && failing * 2 >= total) {
-				this.draftWrong = true;
-				this.draftChecked = true;
-			} else if (this.testRuns >= 2) {
-				this.draftChecked = true;
-			}
-			// more failures than the previous run after a source change, with the tests themselves untouched: a regression
-			// (a test-file edit in between means the suite grew; new failures are then expected, not a signal)
-			this.regression = this.lastFailing !== null && failing > this.lastFailing && this.lastSourceEdit > this.lastExec && this.lastTestEdit < this.lastExec;
-			if (this.best === null || failing < this.best) {
-				this.best = failing;
-				this.noImprove = 0;
-			} else if (failing > 0) {
-				this.noImprove++;
-			}
-			this.lastFailing = failing;
 			if (failing === 0 && !this.passing) {
 				this.passTurn = this.totalTurns;
 				this.passAt = this.now();
@@ -6562,49 +6541,7 @@ export class Detector {
 		return failing;
 	}
 	turnEnd(): void {
-		this.turns++;
 		this.totalTurns++;
-	}
-	/** The first strong struggle signal present, with its resolution condition, or null. */
-	trigger(): Trigger | null {
-		if (this.passing) return null;
-		const seq = this.seq;
-		const mutations = this.mutations;
-		if (this.draftWrong) {
-			this.draftWrong = false;
-			const failing = this.lastFailing ?? 0, total = this.lastTotal ?? 0;
-			return {
-				why: `${failing} of ${total} tests fail on the first draft`,
-				goal: "That many failures points at the design, not a detail. Re-read the task statement, find what the draft gets wrong at the root, and rewrite that part instead of patching failures one at a time.",
-				resolved: (d) => d.lastFailing !== null && d.lastTotal !== null && d.lastFailing * 4 <= d.lastTotal,
-			};
-		}
-		if (this.editStreak >= 2) {
-			return { why: "2 failed edits in a row", goal: "Read the exact current text of the region before the next edit, then make one edit that matches it.", resolved: (d) => d.lastOkEdit > seq };
-		}
-		if (this.syntax >= 2) {
-			return { why: "2 syntax errors", goal: "Re-read the broken region and fix the syntax in one edit, then run the file.", resolved: (d) => d.lastCleanExec > seq };
-		}
-		if (this.repeats >= 2) {
-			return { why: "the same tool call repeated with no file change in between", goal: "Repeating that command gives the same result. Change the code or run a different check.", resolved: (d) => d.mutations > mutations };
-		}
-		if (this.regression) {
-			const before = this.best ?? 0;
-			return { why: "more tests fail after the last edit", goal: "Your last edit made more tests fail. Compare with the previous state and fix the regression first.", resolved: (d) => d.lastFailing !== null && d.lastFailing <= before };
-		}
-		if (this.noImprove >= 3) {
-			// the count that keeps recurring is the latest one; best may be 0 from an earlier green run,
-			// which would make "fewer than best" unreachable and pin the burst to its turn cap
-			const stuck = this.lastFailing ?? this.best ?? 0;
-			return { why: `${stuck} test(s) still failing after 3 runs`, goal: `Diagnose why ${stuck} test(s) keep failing before editing again; verify the diagnosis by running code.`, resolved: (d) => d.lastFailing !== null && d.lastFailing < stuck };
-		}
-		if (this.errStreak >= 3) {
-			return { why: "3 tool errors in a row", goal: "Read the error text of the last three calls and change approach.", resolved: (d) => d.lastOkResult > seq };
-		}
-		if (this.turns >= 40 && this.testRuns > 0) {
-			return { why: "40 turns without passing tests", goal: "Step back: list what is still failing and the simplest change that fixes it.", resolved: (d) => d.passing };
-		}
-		return null;
 	}
 	/** True once the model's own tests have passed for `turns` turns and `minMs`, or for `ms` on their own. */
 	passedFor(turns: number, ms = Infinity, minMs = 0): boolean {
@@ -6620,14 +6557,16 @@ export class Detector {
 	}
 }
 
-function content0(event: any): any[] {
-	const c = event?.message?.content;
-	return Array.isArray(c) ? c : [];
-}
-
 function textOf(content: unknown): string {
 	if (!Array.isArray(content)) return typeof content === "string" ? content : "";
 	return content.map((c: any) => (c && c.type === "text" ? String(c.text ?? "") : "")).join("");
+}
+
+/** The images of a result, as a line per image naming its data: textOf drops them, and to the loop rule
+ * two different pictures must not be the same result. */
+function imagesOf(content: unknown): string {
+	if (!Array.isArray(content)) return "";
+	return content.map((c: any) => (c && c.type === "image" ? `\n[image ${c.mimeType ?? ""} ${createHash("sha1").update(String(c.data ?? "")).digest("hex")}]` : "")).join("");
 }
 
 export default function (pi: ExtensionAPI) {
@@ -6643,14 +6582,11 @@ export default function (pi: ExtensionAPI) {
 	let lengthNudges = 0;
 	let testReminders = 0;
 	let verifyNudges = 0;
-	let burst: { trigger: Trigger; turns: number; actNudges: number; goalPending: boolean } | null = null;
-	let bursts = 0;
-	let reviewed = false;
-	let reviewing = false;
-	let reviewSeq = -1;
-	let afterReviewNudged = false;
-	let planning = false;
-	let planTurns = 0;
+	// the loop rule (9): the signature of each call in flight (a batch may call several before any result),
+	// the calls this guard blocked, and how many in a row
+	const loopSigs = new Map<string, string>();
+	const blocked = new Set<string>();
+	let loopBlocks = 0;
 	const msg = (content: string) => ({ type: "custom_message" as const, customType: "lets-code-agent-guard", content, display: true });
 	const log = (event: string, detail: Record<string, unknown> = {}) => {
 		if (!LOG) return;
@@ -6658,66 +6594,42 @@ export default function (pi: ExtensionAPI) {
 			appendFileSync(LOG, JSON.stringify({ t: Date.now(), turn: d.totalTurns, level: pi.getThinkingLevel(), event, ...detail }) + "\n");
 		} catch {}
 	};
-	// the level outside bursts, plans and reviews: down once the model's own tests pass and a later turn
-	// made no source edit (the work has settled), base otherwise. Dialing down on the first green run was
-	// too early: hidden fixes often came after it, and at off the model missed a wrong order its own check printed.
-	let greenSettled = false;
-	let greenEdit = -1;
-	// the levels this instance rests at: BASE and DOWN in the top session; in a subagent (depth > 0)
-	// its start level throughout (its agent file's), so bursts come back to it and nothing dials it
-	let base = BASE, down = DOWN;
-	const restLevel = () => (d.passing && greenSettled ? down : base);
-	const endBurst = (why: string) => {
-		pi.setThinkingLevel(restLevel() as any);
-		log("deescalate", { why, burstTurns: burst?.turns ?? 0 });
-		burst = null;
-		d.reset();
-	};
-
 	pi.on("session_start", async (_e: any, ctx: any) => {
 		// a subagent's own session, opened from /subagents: read-only, and its
 		// process may still be writing it, so nothing here may append to it
 		if (/[\\/]lets-code-runs[\\/][^\\/]+[\\/][^\\/]+\.(pi|view)\.jsonl$/.test(String(ctx?.sessionManager?.getSessionFile?.() ?? ""))) return;
-		// a subagent (depth > 0) keeps the level it started at (its agent file's) and rests there
-		if (Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0) { base = down = String(pi.getThinkingLevel() ?? BASE); }
-		else if (AUTO && pi.getThinkingLevel() !== base) pi.setThinkingLevel(base as any);
-		if (AUTO && PLAN) {
-			planning = true;
-			pi.setThinkingLevel(PLAN_LEVEL as any);
-		}
-		log("start", { auto: AUTO || null, base, down, bashTimeout: BASH_TIMEOUT, wrapTurns: WRAP_TURNS, wrapMinutes: WRAP_MS / 60_000, burstTurns: BURST_TURNS, maxBursts: MAX_BURSTS });
+		log("start", { bashTimeout: BASH_TIMEOUT, wrapTurns: WRAP_TURNS, wrapMinutes: WRAP_MS / 60_000 });
+	});
+
+	// a new prompt is a new task: its caps, its test state and its loop counts start again
+	const newTask = () => {
+		d.newTask();
+		wrapNudged = stopNudged = false;
+		wrapTurn = -1;
+		lengthNudges = testReminders = verifyNudges = 0;
+		loopBlocks = 0;
+	};
+	// typed or sent to this session (also while it is working); what an extension sends is not the person's prompt
+	pi.on("input", async (event: any) => {
+		if (event?.source !== "extension") newTask();
+		return undefined;
+	});
+	// after a compaction the earlier results are no longer in the context: running a call again is not a loop
+	pi.on("session_compact", async () => {
+		d.loops.clear();
+		loopBlocks = 0;
+		log("loop-reset", { why: "compaction" });
 	});
 
 	pi.on("before_agent_start", async (event: any) => {
+		newTask();
 		const sections = event?.systemPromptOptions?.sections;
-		if (sections && typeof sections === "object") {
-			sections.lets_code_verification = PROMPT_SECTION;
-			if (PLAN) sections.lets_code_plan = PLAN_SECTION;
-		}
+		if (sections && typeof sections === "object") sections.lets_code_verification = PROMPT_SECTION;
 		return undefined;
 	});
 
 	pi.on("agent_before_settle", async () => {
 		const why = d.unverified();
-		if (!why && !REVIEW_OFF && ((AUTO && bursts > 0) || REVIEW_ALWAYS) && !reviewed && d.passing) {
-			// one review turn: the misses that remain are task rules the model never tested. In dynamic mode
-			// it runs at the ceiling; at a fixed level it runs at that level.
-			reviewed = true;
-			reviewSeq = d.seq;
-			if (AUTO) {
-				reviewing = true;
-				if (burst) endBurst("final review");
-				pi.setThinkingLevel(AUTO as any);
-			}
-			log("review-burst", { to: AUTO || pi.getThinkingLevel() });
-			return { entries: [msg(REVIEW_TEXT)], continue: true };
-		}
-		if (!why && reviewed && !afterReviewNudged && !(d.lastExec > reviewSeq && d.passing)) {
-			// the review may have added tests; finishing needs a green run after it
-			afterReviewNudged = true;
-			log("after-review-nudge");
-			return { entries: [msg(AFTER_REVIEW_TEXT)], continue: true };
-		}
 		if (!why || verifyNudges >= MAX_VERIFY_NUDGES) return undefined;
 		verifyNudges++;
 		log("verify-nudge", { why, n: verifyNudges });
@@ -6733,142 +6645,79 @@ export default function (pi: ExtensionAPI) {
 		return undefined;
 	});
 
-	// the loop rule (16): the signature of each call in flight (a batch may call several before any result)
-	const loopSigs = new Map<string, string>();
-	const loopBlocked = new Set<string>();
-	let loopBlocks = 0;
 	pi.on("tool_call", async (event: any, ctx: any) => {
 		if (event.parentToolCallId) return undefined;
+		const id = String(event.toolCallId);
 		const sig = Detector.sig(event.toolName, event.input);
 		const seen = d.loopCount(sig);
+		// the same call several times in one message: none has a result yet, so the count above is still 0
+		// (five `echo same-output` calls in one batch all ran). Calls of this batch that wait for their result
+		// count too; a block made for them is not a step towards the abort, which is for a loop over turns.
+		let waiting = 0;
+		for (const s of loopSigs.values()) if (s === sig) waiting++;
+		if (LOOP_STOP > 0 && seen < LOOP_STOP && seen + waiting >= LOOP_STOP) {
+			blocked.add(id);
+			log("loop-block", { tool: event.toolName, count: seen, batch: waiting });
+			return { block: true, reason: loopBatchBlock(waiting) };
+		}
 		if (LOOP_STOP > 0 && seen >= LOOP_STOP) {
 			loopBlocks++;
-			loopBlocked.add(String(event.toolCallId));
+			blocked.add(id);
 			log("loop-block", { tool: event.toolName, count: seen, blocks: loopBlocks });
 			if (loopBlocks >= LOOP_ABORT) {
-				log("loop-abort", { tool: event.toolName, count: seen });
+				log("loop-abort", { tool: event.toolName, count: seen, blocks: loopBlocks });
 				if (ctx?.hasUI && ctx.ui) ctx.ui.notify(LOOP_ABORT_TEXT, "warning"); else console.error(`[lets-code] ${LOOP_ABORT_TEXT}`);
 				try { ctx?.abort?.(); } catch {}
 			}
 			return { block: true, reason: loopBlock(seen) };
 		}
-		loopSigs.set(String(event.toolCallId), sig);
+		loopSigs.set(id, sig);
 		d.toolCall(event.toolName, event.input);
 		if (BASH_TIMEOUT > 0 && event.toolName === "bash" && event.input && event.input.timeout == null) {
 			event.input.timeout = BASH_TIMEOUT;
-			timedByUs.add(String(event.toolCallId));
+			timedByUs.add(id);
 		}
 		return undefined;
 	});
 
 	pi.on("tool_result", async (event: any) => {
 		if (event.parentToolCallId) return undefined;
+		const id = String(event.toolCallId);
+		// our own block coming back: not a result of the call, and nothing ran
+		if (blocked.delete(id)) return undefined;
 		const text = textOf(event.content);
-		const ours = timedByUs.delete(String(event.toolCallId));
+		const command = event.toolName === "bash" && typeof event.input?.command === "string" ? (event.input.command as string) : undefined;
+		const ours = timedByUs.delete(id);
 		const timedOut = event.toolName === "bash" && /timed out/i.test(text);
 		if (timedOut) log("bash-timeout", { byDefault: ours });
 		// pi's bash tool says "no default timeout", so the model would not know the stop was ours
-		const hinted = ours && /Command timed out after \d+ seconds/.test(text)
-			? { content: [...(Array.isArray(event.content) ? event.content : []), { type: "text", text: "\n" + TIMEOUT_HINT }] }
-			: undefined;
-		const failing = d.toolResult(event.toolName, !!event.isError, text, String(event.input?.path ?? ""));
+		const hint = ours && /Command timed out after \d+ seconds/.test(text) ? TIMEOUT_HINT : "";
+		let out = hint ? { content: [...(Array.isArray(event.content) ? event.content : []), { type: "text", text: "\n" + hint }] } : undefined;
+		const failing = d.toolResult(event.toolName, !!event.isError, text, String(event.input?.path ?? ""), command);
 		if (failing !== null) log("tests", { failing });
-		// the loop rule (16), at every level: a call that keeps returning the same result gets a note
-		const id = String(event.toolCallId);
+		// the loop rule (9), at every level: a call that keeps returning the same result gets a note
 		const sig = loopSigs.get(id);
 		loopSigs.delete(id);
-		let looped = hinted;
-		if (loopBlocked.delete(id)) {
-			// our own block coming back: not a result of the call
-		} else if (sig !== undefined) {
-			const count = d.loopResult(sig, !!event.isError, text);
+		if (sig !== undefined) {
+			const count = d.loopResult(sig, !!event.isError, text + imagesOf(event.content), event.toolName === "bash" && d.wrote ? 1 : 0);
 			if (count < 2) loopBlocks = 0;
 			if (LOOP_NUDGE > 0 && count >= LOOP_NUDGE) {
 				log("loop-nudge", { tool: event.toolName, count });
-				const base = looped ? looped.content : Array.isArray(event.content) ? event.content : [];
-				looped = { content: [...base, { type: "text", text: "\n" + loopNote(count) }] };
+				const base = out ? out.content : Array.isArray(event.content) ? event.content : [];
+				out = { content: [...base, { type: "text", text: "\n" + loopNote(count) }] };
 			}
 		}
-		// adaptive mode: a green run arms the dial-down (applied after a settled turn, see turn_end);
-		// a red run cancels it and returns to base
-		if (AUTO && failing !== null && base !== down) {
-			if (failing === 0) {
-				if (greenEdit < 0) greenEdit = d.lastSourceEdit;
-			} else {
-				greenSettled = false;
-				greenEdit = -1;
-				if (!burst && !planning && !reviewing && pi.getThinkingLevel() !== base) {
-					pi.setThinkingLevel(base as any);
-					log("dial", { to: base, why: `${failing} failing` });
-				}
-			}
-		}
-		// no bursts once the review has started: failures in tests the review adds are verification, not struggle
-		if (AUTO && !burst && !planning && !reviewed && bursts < MAX_BURSTS) {
-			const trigger = d.trigger();
-			if (trigger) {
-				pi.setThinkingLevel(AUTO as any);
-				burst = { trigger, turns: 0, actNudges: 0, goalPending: true };
-				bursts++;
-				log("escalate", { why: trigger.why, to: AUTO, burst: bursts });
-			}
-		}
-		return looped;
+		return out;
 	});
 
 	pi.on("turn_end", async (event: any) => {
 		d.turnEnd();
-		if (planning) {
-			planTurns++;
-			const wroteSource = content0(event).some((c: any) => c && c.type === "toolCall" && (c.name === "write" || c.name === "edit") && !TEST_PATH_RE.test(String(c.arguments?.path ?? "")));
-			if (wroteSource || planTurns >= PLAN_MAX_TURNS) {
-				planning = false;
-				if (!burst) pi.setThinkingLevel(restLevel() as any);
-				log("plan-done", { planTurns });
-			}
-		}
-		// adaptive dial-down: tests green and this turn changed no source since the green run
-		if (AUTO && base !== down && d.passing && greenEdit >= 0 && !greenSettled) {
-			if (d.lastSourceEdit === greenEdit) {
-				greenSettled = true;
-				if (!burst && !planning && !reviewing && pi.getThinkingLevel() !== down) {
-					pi.setThinkingLevel(down as any);
-					log("dial", { to: down, why: "tests pass, work settled" });
-				}
-			} else {
-				greenEdit = d.lastSourceEdit; // still editing after green: wait for a turn without edits
-			}
-		}
-		if (reviewing) {
-			// the review turn has been taken; back to rest for whatever testing it triggers
-			reviewing = false;
-			pi.setThinkingLevel(restLevel() as any);
-			log("review-done");
-		}
+		loopSigs.clear();   // every call of the turn has its result by now: one that never got one must not count as waiting
 		const m = event.message ?? {};
 		const content = Array.isArray(m.content) ? m.content : [];
 		const madeToolCall = content.some((c: any) => c && c.type === "toolCall");
 		const entries: any[] = [];
 		let cont: boolean | undefined;
-		if (burst) {
-			if (burst.goalPending) {
-				burst.goalPending = false;
-				entries.push(msg(`[lets-code] Thinking raised to ${AUTO} because: ${burst.trigger.why}. ${burst.trigger.goal} ` +
-					"Use this thinking turn to reason it through: state your best hypothesis for the cause and what would confirm it, " +
-					"then confirm it by running code before you edit. Act with a tool call."));
-			} else {
-				burst.turns++;
-				if (d.passing) endBurst("tests pass");
-				else if (burst.trigger.resolved(d)) endBurst("resolved: " + burst.trigger.why);
-				else if (burst.turns >= BURST_TURNS) endBurst(`${BURST_TURNS} turns`);
-				else if (!madeToolCall && m.role === "assistant" && m.stopReason === "stop" && burst.actNudges < MAX_ACT_NUDGES_PER_BURST) {
-					burst.actNudges++;
-					log("act-nudge");
-					entries.push(msg(`[lets-code] You were given thinking time for: ${burst.trigger.why}. Act on your conclusion now with a tool call.`));
-					cont = true;
-				}
-			}
-		}
 		if (FIRM_STOP && wrapNudged && !stopNudged && madeToolCall && d.passing && d.lastOkEdit === wrapEdit && !d.lastExecFailed &&
 			(d.totalTurns - wrapTurn >= STOP_AFTER_TURNS || Date.now() - wrapAt >= STOP_AFTER_MS)) {
 			// opt-in: the wrap-up was ignored, the tests still pass and no file has changed since: the rest is re-checking
@@ -6920,17 +6769,22 @@ harness_gate() {  # harness_gate <name>
     esac
 }
 
-# thinking_check <level>: the forms a thinking level takes (off..max,
-# adaptive[:<ceiling>], auto[:<level>]); says what is wrong with any other.
+# thinking_check <level>: a thinking level is one of off..max; says what is
+# wrong with any other.
 thinking_check() {
     case "$1" in
-        off|minimal|low|medium|high|xhigh|max|adaptive|auto) return 0 ;;
-        adaptive:*) case "${1#adaptive:}" in low|medium|high|xhigh|max) return 0 ;; esac
-                    log_error "adaptive thinking needs a ceiling: adaptive:low|medium|high|xhigh|max (got: $1)"; return 1 ;;
-        auto:*)     case "${1#auto:}" in minimal|low|medium|high|xhigh|max) return 0 ;; esac
-                    log_error "auto thinking needs a level to raise to: auto:minimal|low|medium|high|xhigh|max (got: $1)"; return 1 ;;
+        off|minimal|low|medium|high|xhigh|max) return 0 ;;
     esac
-    log_error "thinking level must be one of off|minimal|low|medium|high|xhigh|max|adaptive[:<ceiling>]|auto[:<level>] (got: $1) — set it via --thinking-level, LETS_CODE_THINKING, or THINKING= in ${CONFIG_FILE} (if present)."
+    log_error "thinking level must be one of off|minimal|low|medium|high|xhigh|max (got: $1) — set it via --thinking-level, LETS_CODE_THINKING, or THINKING= in ${CONFIG_FILE} (if present)."
+    return 1
+}
+
+# thinking_removed <level>: true for auto[:<l>] and adaptive[:<l>], the
+# dynamic levels lets-code had until 2026-12 (the agent guard moved the level
+# during a session). A config, preset, environment or flag that still names
+# one launches at medium, with a note.
+thinking_removed() {
+    case "$1" in auto|auto:*|adaptive|adaptive:*) return 0 ;; esac
     return 1
 }
 
@@ -24599,15 +24453,14 @@ setup_detect() {  # setup_detect <base> <model> <context>
             reasoning_reg="true"
             echo ""
             log "thinking: detected on ${reg_id} (probe: minimal request with thinking forced on)"
-            echo "Thinking level for new sessions: off|minimal|low|medium|high (xhigh|max), or"
-            echo "adaptive[:<ceiling>] (medium, low once tests pass, bursts up) or auto[:<ceiling>] (off, bursts up)."
+            echo "Thinking level for new sessions: off|minimal|low|medium|high (xhigh|max)."
             echo "Suggested for ${reg_len} context / ${reg_cap} output cap: ${suggested}"
             printf "Thinking level [%s]: " "${suggested}"
             read -r thinking_level
             thinking_level="${thinking_level:-${suggested}}"
             case "${thinking_level}" in
-                off|minimal|low|medium|high|xhigh|max|adaptive|adaptive:low|adaptive:medium|adaptive:high|adaptive:xhigh|adaptive:max|auto|auto:minimal|auto:low|auto:medium|auto:high|auto:xhigh|auto:max) ;;
-                *) log_error "thinking level must be one of off|minimal|low|medium|high|xhigh|max|auto[:<level>] (got: ${thinking_level})"; exit 1 ;;
+                off|minimal|low|medium|high|xhigh|max) ;;
+                *) log_error "thinking level must be one of off|minimal|low|medium|high|xhigh|max (got: ${thinking_level})"; exit 1 ;;
             esac ;;
         *)
             thinking_level="${suggested}"
@@ -24791,7 +24644,7 @@ run_setup() {  # run_setup [full|granular]
             echo "#DISPOSABLE_THINKING=\"false\""
             echo ""
             echo "# Agent guard: bash timeouts, cut-off reply recovery, a wrap-up hint"
-            echo "# once tests pass, and the auto thinking level. AGENT_GUARD=false disables it."
+            echo "# once tests pass, and a stop for repeated calls. AGENT_GUARD=false disables it."
             echo "AGENT_GUARD=\"true\""
             echo ""
             echo "# Grounding guard: facts about the project are looked up, not guessed, and"
@@ -24988,12 +24841,7 @@ print("%s|%s" % (d.get("id", ""), d.get("max_model_len", "")))' 2>/dev/null || t
             probe_template_effort "${found}" "${reg_id}"
             log "${EFFORT_NOTE}"
         fi
-        # auto[:<level>] starts off (the agent guard raises it). Computed
-        # outside the call: bash 3.2 (macOS) cannot parse a case pattern's
-        # ')' inside "$(...)" and prints a syntax error for it.
-        local startup_level
-        case "${thinking_level}" in auto*) startup_level="off" ;; adaptive*) startup_level="medium" ;; *) startup_level="${thinking_level}" ;; esac
-        LC_THINKING_RESET=1 pi_write_configs "${found}" "${DEFAULT_API}" "${reg_id}" "${reg_len}" "${reg_cap}" "${vision_reg}" "${reasoning_reg}" "${startup_level}" "${EFFORT_MAP}"
+        LC_THINKING_RESET=1 pi_write_configs "${found}" "${DEFAULT_API}" "${reg_id}" "${reg_len}" "${reg_cap}" "${vision_reg}" "${reasoning_reg}" "${thinking_level}" "${EFFORT_MAP}"
         log "registered with pi: ${reg_id} (context ${reg_len}, output cap ${reg_cap}, vision: ${vision_reg}, thinking: ${reasoning_reg}, level: ${thinking_level})"
     fi
 
@@ -25749,6 +25597,11 @@ case "${REASONING}" in
     ""|true|false) ;;
     *) log_error "REASONING must be empty (auto-detect), true, or false (got: ${REASONING}) — pin it in ${CONFIG_FILE} (if present) or via LETS_CODE_REASONING."; exit 1 ;;
 esac
+if thinking_removed "${THINKING_OVERRIDE:-${THINKING}}"; then
+    log "note: thinking level ${THINKING_OVERRIDE:-${THINKING}} was removed (dynamic thinking is gone); using medium."
+    if [ -n "${THINKING_OVERRIDE}" ]; then THINKING_OVERRIDE="medium"; else THINKING="medium"; fi
+fi
+thinking_removed "${THINKING}" && THINKING="medium"   # a saved level a flag overrides: gone without a word
 [ -z "${THINKING_OVERRIDE:-${THINKING}}" ] || thinking_check "${THINKING_OVERRIDE:-${THINKING}}" || exit 1
 
 # Claude backend: Claude models through the Claude Code CLI, on the user's
@@ -25903,29 +25756,13 @@ THINKING="${THINKING_OVERRIDE:-${THINKING}}"
 # key, or pi's settings menu; see lc_thinking_default) is where new sessions
 # start, ahead of THINKING= in the config and the medium default; a level
 # merely picked in a session stays that session's. --thinking-level /
-# LETS_CODE_THINKING still decide for their launch. auto and adaptive keep
-# their mode.
+# LETS_CODE_THINKING still decide for their launch.
 THINKING_DEFAULT="$(lc_thinking_default "${PROVIDER_ID}/${MODEL}")"
-case "${THINKING}" in
-    auto*|adaptive*) ;;
-    *) if [ -z "${THINKING_PINNED}" ] && [ -n "${THINKING_DEFAULT}" ]; then
-           THINKING="${THINKING_DEFAULT}"
-           log_verbose "thinking: ${THINKING} (the default set in pi)"
-       fi ;;
-esac
-# auto[:<ceiling>]: dynamic thinking. Start with thinking off; the agent
-# guard raises it to <ceiling> (default high) for a short burst when a
-# struggle signal fires, and drops it back as soon as the signal is resolved.
-# adaptive[:<ceiling>] (the default): medium while the task is unsolved, off once
-# pi's own tests pass, bursts to <ceiling> (default high) on struggle signals.
+if [ -z "${THINKING_PINNED}" ] && [ -n "${THINKING_DEFAULT}" ]; then
+    THINKING="${THINKING_DEFAULT}"
+    log_verbose "thinking: ${THINKING} (the default set in pi)"
+fi
 thinking_check "${THINKING}" || exit 1   # a saved level too
-THINKING_AUTO=""; THINKING_BASE=""
-case "${THINKING}" in
-    adaptive)   THINKING_AUTO="high"; THINKING_BASE="medium"; THINKING="medium" ;;
-    adaptive:*) THINKING_AUTO="${THINKING#adaptive:}"; THINKING_BASE="medium"; THINKING="medium" ;;
-    auto)       THINKING_AUTO="high"; THINKING="off" ;;
-    auto:*)     THINKING_AUTO="${THINKING#auto:}"; THINKING="off" ;;
-esac
 # xhigh at startup: room for its thinking budget plus an answer (see
 # XHIGH_THINKING_BUDGET). Only the default cap is raised; a pinned cap too
 # small for it leaves xhigh clamped to high, as does a small window.
@@ -26127,33 +25964,16 @@ case "${GG_MODE}" in
     *)   GG_DESC="git guard: ${GG_BRANCH:-a pi/* branch at the first write}" ;;
 esac
 
-unset LETS_CODE_AGENT_GUARD_ON LETS_CODE_THINKING_AUTO LETS_CODE_THINKING_BASE LETS_CODE_THINKING_DOWN
+unset LETS_CODE_AGENT_GUARD_ON
 THINKING_DESC="${THINKING}"
 case "$(printf '%s' "${AGENT_GUARD}" | tr '[:upper:]' '[:lower:]')" in
     false|no|0|off)
-        AG_DESC="agent guard is off (disabled)"
-        if [ -n "${THINKING_AUTO}" ]; then
-            log "note: ${THINKING_BASE:+adaptive}${THINKING_BASE:-auto} thinking needs the agent guard; thinking stays at ${THINKING}."
-            THINKING_AUTO=""
-        fi ;;
+        AG_DESC="agent guard is off (disabled)" ;;
     *)
         export LETS_CODE_AGENT_GUARD_ON=1
         pi_write_agentguard_extension
         AG_DESC="agent guard is on" ;;
 esac
-if [ -n "${THINKING_AUTO}" ]; then
-    if [ "${REASONING_SUPPORTED}" = true ]; then
-        export LETS_CODE_THINKING_AUTO="${THINKING_AUTO}"
-        if [ -n "${THINKING_BASE}" ]; then
-            export LETS_CODE_THINKING_BASE="${THINKING_BASE}" LETS_CODE_THINKING_DOWN="low"
-            THINKING_DESC="adaptive (${THINKING_BASE}; low once tests pass and work settles; bursts to ${THINKING_AUTO} on struggle)"
-        else
-            THINKING_DESC="auto (off; bursts to ${THINKING_AUTO} on struggle)"
-        fi
-    else
-        log "note: ${THINKING_BASE:+adaptive}${THINKING_BASE:-auto} thinking not applied — model not registered as a thinking model."
-    fi
-fi
 # the thinking memory of earlier versions (every pick saved as the next
 # launch's level) is gone: its module, left inert without these, is removed
 unset LETS_CODE_THINKING_SAVE LETS_CODE_STATE_FILE
@@ -26432,7 +26252,6 @@ banner() {
         else printf "%dM", int(n / 1000000 + 0.5) }')"
     think="thinking ${THINKING}"
     [ "${REASONING_SUPPORTED}" = true ] || think="no thinking"
-    case "${THINKING_DESC}" in adaptive*) think="thinking adaptive" ;; auto*) think="thinking auto" ;; esac
     host="${BASE_URL#*://}"
     [ "${BACKEND}" = claude ] && host="Claude Code${CLAUDE_URL:+ via ${CLAUDE_URL#*://}}"
     # counts only; --verbose names them

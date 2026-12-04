@@ -1027,7 +1027,7 @@ async function load(env = {}) {
 	t("in place: shift+tab cycles the child's thinking level", cmds().some((c) => c.type === "cycle_thinking_level" && c.pid === pid), true);
 	await wait(() => r.stats?.thinkingLevel === "high");
 	t("in place: the level the child answered is its level; the main session's untouched", [r.stats?.thinkingLevel, globalThis.__piLevel], ["high", "minimal"]);
-	// the agent guard moves the main session's level (a burst) while the child is shown in place
+	// the main session's level changes (an extension sets it) while the child is shown in place
 	h.pi.setThinkingLevel("xhigh");
 	await new Promise((r2) => setTimeout(r2, 150));
 	t("in place: a main-session level change is left alone and not passed on", [globalThis.__piLevel, r.stats?.thinkingLevel, cmds().filter((c) => c.type === "set_thinking_level" && c.pid === pid).length, reg().view.mainLevel], ["xhigh", "high", 0, undefined]);

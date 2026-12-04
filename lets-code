@@ -6226,7 +6226,8 @@ pi_write_agentguard_extension() {
 //      and return exactly the same result, with no file changed in between, count
 //      together: from the 5th such result a note (LETS_CODE_NEAR_NUDGE=5), and once 9
 //      are in the next try is blocked (LETS_CODE_NEAR_STOP=9), which counts towards
-//      the abort like any block. Calls that write are no part of it. In the logs of
+//      the abort like any block. Calls that write are no part of it, nor are empty
+//      answers (six folders searched without a hit got the note in a live session). In the logs of
 //      2,696 sessions (36,594 tool calls) every run of 5 or more was a loop: the
 //      subagent tool called without its arguments, only `wait` changing, 10 to 21
 //      times in 9 sessions; one listing as `ls -la`, `ls -la .`, `ls -la <the
@@ -6789,7 +6790,10 @@ export default function (pi: ExtensionAPI) {
 			const count = d.loopResult(sig, !!event.isError, text + imagesOf(event.content), event.toolName === "bash" && d.wrote ? 1 : 0);
 			// a call that wrote a file is no part of a near repeat (every write answers "Successfully wrote")
 			const wrote = event.toolName === "edit" || event.toolName === "write" || (event.toolName === "bash" && d.wrote);
-			const similar = wrote ? 1 : d.nearResult(event.toolName, event.input, !!event.isError, text + imagesOf(event.content));
+			// nor is an empty answer: six folders searched without a hit is a search, not a loop
+			// (pi's bash prints "(no output)" and, for a grep without a hit, "Command exited with code 1")
+			const empty = /^\s*(\(no output\))?\s*(Command exited with code \d+)?\s*$/.test(text) && imagesOf(event.content) === "";
+			const similar = wrote || empty ? 1 : d.nearResult(event.toolName, event.input, !!event.isError, text + imagesOf(event.content));
 			if (count < 2 && similar < 2) loopBlocks = 0;
 			if (LOOP_NUDGE > 0 && count >= LOOP_NUDGE) {
 				log("loop-nudge", { tool: event.toolName, count });

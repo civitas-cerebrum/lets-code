@@ -427,13 +427,18 @@ for (const off of ["0", "off"]) {
 			const seq = [];
 			for (let i = 0; i < 14; i++) seq.push(await call(h, ctx, "bash", { command: `sed -n ${i * 80 + 1},${i * 80 + 80}p src/parser.ts` }, `part ${i}`));
 			check("near: similar calls, different results: nothing", seq.some((r) => r.note || r.blocked), false);
-			// a search through four places with no hit each time stays below the note
+			// searches without a hit: an empty answer is no part of a near repeat, however many places are searched
+			const s12 = [];
+			for (let i = 0; i < 12; i++) s12.push(await call(h, ctx, "bash", { command: `grep -rn "itemsMatching" dir${i}/` }, i % 2 ? "(no output)" : "(no output)\n\nCommand exited with code 1", i % 2 === 0));
+			for (let i = 0; i < 12; i++) s12.push(await call(h, ctx, "bash", { command: `grep -rn "zzqqxx" folder${i}/` }, "(no output)\n\nCommand exited with code 1", true));
+			check("near: twelve searches without a hit: nothing", s12.some((r) => r.note || r.blocked), false);
+			// four searches that print the same line stay below the note
 			const s4 = [];
-			for (const dir of ["src", "lib", "test", "docs"]) s4.push(await call(h, ctx, "bash", { command: `grep -rn "itemsMatching" ${dir}/` }, "(no output)"));
-			check("near: four searches without a hit: no note", s4.some((r) => r.note || r.blocked), false);
+			for (const dir of ["src", "lib", "test", "docs"]) s4.push(await call(h, ctx, "bash", { command: `grep -rc "itemsMatching" ${dir}/ | tail -1` }, "0"));
+			check("near: four similar calls with one answer: no note yet", s4.some((r) => r.note || r.blocked), false);
 			// different kinds of command that answer the same are no family
 			const mix = [];
-			for (let i = 0; i < 12; i++) mix.push(await call(h, ctx, "bash", { command: [`test -f a${i}.txt`, `git diff --quiet HEAD~${i}`, `wc -c < /dev/null${" ".repeat(i)}`][i % 3] }, "(no output)"));
+			for (let i = 0; i < 12; i++) mix.push(await call(h, ctx, "bash", { command: [`stat -f %z a${i}.txt`, `git rev-parse --short HEAD~${i}`, `wc -c zero${i}.bin`][i % 3] }, "0"));
 			check("near: different commands, same answer: nothing", mix.some((r) => r.blocked), false);
 		}
 		{

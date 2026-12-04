@@ -68,7 +68,7 @@ On a phone running lets-code in Termux, `open this PDF` or `bring Spotify to the
 | 🧭 **Working modes** | `plan`, `ask`, `auto`, `orchestration`, `yolo` and modes of your own. A mode is policy enforced on every tool call, not a request in the prompt; an allowed call costs no tokens. | [modes](docs/modes.md) |
 | 🛟 **Guards and hooks** | Four guards on pi's events: **agent** (bash timeouts, test reminders, a stop for repeated calls), **grounding** (facts looked up, not guessed), **git** (a `pi/*` branch, irreversible commands refused, checkpoints) and **memory** (a runaway process killed). An OS sandbox for bash is optional. | [guards](docs/guards.md) |
 | 🗂 **Memory and sessions** | A long-term memory per project and one across projects, searched on demand and kept out of context. Sessions on one machine, Claude Code's included, list and message each other. | [memory and sessions](docs/memory-and-sessions.md) |
-| 🤝 **Your Claude Code project, as it is** | `CLAUDE.md`, skills, `/commands`, agents, hooks, permission rules, MCP servers and workflow scripts in `.claude/` work without edits, read live at each start. | [Claude Code](docs/claude-code.md) |
+| 🤝 **Your Claude Code project, as it is** | A project whose `.claude/` has hooks or workflow scripts is picked up by itself and read live at each start, nothing copied or converted: its `CLAUDE.md`, skills, `/commands`, agents, hooks, permission rules, MCP servers and workflows. What a project would run (hooks, servers, agents, workflows) waits until you trust the folder. Plugins, `paths:`-scoped rules and a few hook types are not supported. | [Claude Code](docs/claude-code.md) |
 | ✳️ **Models: yours and Claude** | Your server's model is discovered at launch. Claude (Haiku, Sonnet, Opus, Fable) runs through Claude Code on your subscription and sits next to it in `/model`. Presets save more backends under names. | [models](docs/models.md) |
 | 👋 **About and what's new** | Ask who it is, which guards are on or what the last update brought, and it answers from facts built at launch. `/about` prints the same without the model. | [about](docs/about.md) |
 
@@ -165,7 +165,7 @@ lets-code is one bash script. It writes pi's `models.json` and `settings.json` u
 | **Agents** | A Markdown file with a name, description, tools, role and prompt in `~/.pi/agent/agents` |
 | **Modes and roles** | `lets-code mandate init` writes a manifest: which tools, paths and commands a mode or a subagent's role allows, asks about or denies |
 | **Hooks** | Your project's Claude Code hooks run on pi's events with Claude's stdin JSON and exit codes |
-| **Project instructions, skills, commands, MCP** | Used as they are from `.claude/`; setup imports the MCP servers other clients already have |
+| **Project instructions, skills, commands, MCP** | Used as they are from a Claude Code project (see [what is read and what is not](docs/claude-code.md#claude-code-projects)); setup imports the MCP servers other clients already have |
 | **Presets, themes, footer** | `lets-code setup preset <name>`; the lets-code theme or pi's in `/settings`; `/metrics` |
 
 ## 🚫 What lets-code is not

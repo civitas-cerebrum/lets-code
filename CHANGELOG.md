@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0
 
 The first release. One bash script that points the pi coding agent at the
 model on your own hardware:
@@ -16,6 +16,8 @@ model on your own hardware:
   @civitas-cerebrum/lets-code@latest update` updates the installed command,
   not npx's copy; a launch from npx with no command installed says how to
   keep it
+- `lets-code upgrade` is `lets-code update` under the other name; `update
+  --snapshot` takes the latest commit on main
 - Windows: runs in Git Bash (as pi does) from PowerShell, cmd, Windows
   Terminal or Git Bash, installed with `npm install -g
   --allow-scripts=@civitas-cerebrum/lets-code @civitas-cerebrum/lets-code`;
@@ -28,7 +30,7 @@ model on your own hardware:
 - disposable thinking (on by default, `/disposable-thinking off`, `DISPOSABLE_THINKING` in the
   config): only the latest turn's thinking goes back to the model, where pi
   sends all of it; subagents follow the session's switch
-- modes and roles (`plan`, `auto`, `ask`, `orchestrator`, `yolo`) enforced
+- modes and roles (`plan`, `auto`, `ask`, `orchestration`, `yolo`) enforced
   on every tool call, with manifests per user and per project
 - asked who it is, it says what lets-code ships (experts and their teams, subagents, working modes,
   workflows, hooks, customisations) and what it changes in how pi works, before the switches
@@ -175,3 +177,18 @@ model on your own hardware:
   `/about new` and `/whats-new` print the same without the model, and
   `lets-code about [--new]` outside a session. `ABOUT=false` or `--no-about`
   turns the prompt-triggered part off
+- the banner and the footer name the real model behind a served name
+- agent guard, loops: the 3rd identical call with the same result is
+  rejected, and similar calls that keep returning exactly the same result
+  count together: a note from the 5th, rejected at the 10th
+  (`LETS_CODE_NEAR_NUDGE`, `LETS_CODE_NEAR_STOP`)
+- tab title: the terminal tab says what the session is about (`◐` while the
+  model works, `✦` when it waits, then the session's name or the start of
+  its first prompt); on macOS pi is started as `lets-code pi`, so a tab
+  reads `<folder> — ✦ <session topic> — lets-code pi` and shows no
+  environment variables. `LETS_CODE_TAB_TITLE=0` leaves pi's
+- removed before the release: the thinking levels that moved during a
+  session. A config or flag that still names one launches at `medium` with
+  a note
+- docs: the README is the front page; the reference moved to `docs/`, one
+  page per topic, and the release notes are in `docs/releases/`

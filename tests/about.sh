@@ -87,7 +87,8 @@ hasnt "on: no sandbox there" "${on}" "- sandbox:"
 hasnt "off: no git guard there" "${off}" "- git guard:"
 check "counts in the headings" "$(printf '%s\n' "${f}" | grep -cE '^(On in this session \(14\)|Off, available \(5\)):$')" 2
 hasnt "internal modules are not listed" "${f}" "software factory engine"
-has "outside a session: update" "${f}" "- lets-code update; lets-code update --snapshot:"
+has "outside a session: update, from npx too" "${f}" "- lets-code update, or npx @civitas-cerebrum/lets-code@latest update; lets-code update --snapshot:"
+has "outside a session: install" "${f}" "- npx @civitas-cerebrum/lets-code install; lets-code install --dir <path>:"
 check "every listed feature once" "$(printf '%s\n' "${f}" | sed -n '/^Switches:$/,$p' | grep -c '^- .*: .*\. ')" 19
 # what lets-code ships, before the switches: it is not introduced as a launcher
 has "ships: more than a launcher" "${f}" "It is more than a launcher"

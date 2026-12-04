@@ -4,7 +4,9 @@
 # (vLLM, SGLang, Ollama, LM Studio, OpenRouter, or any OpenAI-compatible
 # server exposing /v1/models).
 #
-#   lets-code setup              interactive onboarding (start here)
+#   lets-code setup              interactive onboarding (start here; from npm
+#                                without installing first:
+#                                npx @civitas-cerebrum/lets-code setup)
 #   lets-code setup full         onboarding with every optional feature on
 #                                (mandate modes, sandbox, MCP import, full footer)
 #   lets-code setup granular     onboarding that asks about each feature
@@ -23,8 +25,14 @@
 #                                Claude proxy: starts it and says what to set
 #                                there (CLAUDE_URL, and CLAUDE_TOKEN: your Claude
 #                                Code token from `claude setup-token`)
+#   lets-code install [--dir <path> | --system]
+#                                make this lets-code the `lets-code` command,
+#                                without onboarding: over the one PATH already
+#                                has, else a copy in ~/.local/bin (what
+#                                npx @civitas-cerebrum/lets-code install runs)
 #   lets-code update             replace this lets-code with the latest
-#                                release published to npm
+#                                release published to npm (the same from npm:
+#                                npx @civitas-cerebrum/lets-code@latest update)
 #   lets-code update --snapshot  ... with the latest commit on main instead
 #   lets-code --version          print the version
 #   lets-code about              what lets-code is and what a launch turns on:
@@ -25072,71 +25080,54 @@ run_setup() {  # run_setup [full|granular]
     echo ""
     log "saved ${CONFIG_FILE}"
 
-    # 7. register as a command: install + make executable + ensure PATH
-    # (Windows: npm install -g put lets-code.cmd, .ps1 and the Git Bash
-    # shim on PATH already; a copy in ~/.local/bin would be one cmd and
-    # PowerShell cannot run)
-    local self target reply
-    if on_windows; then
-        echo ""
-        if command -v lets-code >/dev/null 2>&1; then
-            log "command: lets-code (npm's shims run it from cmd, PowerShell and Git Bash)"
-        else
-            log "lets-code is reached through npm on Windows: npm install -g @civitas-cerebrum/lets-code puts it on PATH for cmd, PowerShell and Git Bash."
-        fi
-    else
-    self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+    # 7. register as a command: the one install step (see install_command),
+    # here with the two questions a person at a terminal can answer: where,
+    # when nothing is installed yet, and whether to put it on PATH.
+    # (Windows: npm install -g puts lets-code.cmd, .ps1 and the Git Bash
+    # shim on PATH; a copy in ~/.local/bin would be one cmd and PowerShell
+    # cannot run)
+    local reply where=""
     echo ""
-    echo "Where should the 'lets-code' command be installed?"
-    echo "  1) ${HOME}/.local/bin   (this user only — default)"
-    echo "  2) /usr/local/bin       (system-wide, needs sudo)"
-    printf "Choice [1]: "
-    local reply
-    read -r reply
-    if [ "${reply:-1}" = "2" ]; then
-        target="/usr/local/bin/lets-code"
-        sudo cp "${self}" "${target}" && sudo chmod 755 "${target}"
-        log "installed ${target}"
-    else
-        target="${HOME}/.local/bin/lets-code"
-        mkdir -p "${HOME}/.local/bin"
-        [ "${self}" -ef "${target}" ] || cp "${self}" "${target}"
-        chmod +x "${target}"
-        log "installed ${target}"
-        # ensure ~/.local/bin is on PATH — offer to persist it in the shell profile
-        case ":${PATH}:" in
-            *":${HOME}/.local/bin:"*) ;;
-            *)
-                local profile
-                case "$(basename "${SHELL:-/bin/sh}")" in
-                    zsh)  profile="${HOME}/.zshrc" ;;
-                    bash) if [ "$(uname)" = "Darwin" ]; then profile="${HOME}/.bash_profile"; else profile="${HOME}/.bashrc"; fi ;;
-                    *)    profile="" ;;
-                esac
-                echo ""
-                echo "~/.local/bin is not on your PATH, so 'lets-code' won't be found yet."
-                if [ -n "${profile}" ]; then
-                    printf "Add 'export PATH=\"\$HOME/.local/bin:\$PATH\"' to %s? [Y/n] " "${profile}"
-                    read -r reply
-                    case "${reply}" in n|N)
-                        echo "Add it manually, then restart your shell." ;;
-                    *)
-                        printf '\n# added by lets-code setup\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "${profile}"
-                        log "PATH line appended to ${profile} — restart your shell (or: source ${profile})" ;;
-                    esac
-                else
-                    echo "Add this line to your shell profile, then restart your shell:"
-                    echo "    export PATH=\"\$HOME/.local/bin:\$PATH\""
-                fi ;;
+    if ! on_windows; then
+        find_installed "$(script_real "$0")"
+        if [ "${INST_KIND}" = none ]; then
+            echo "Where should the 'lets-code' command be installed?"
+            echo "  1) ${HOME}/.local/bin   (this user only — default)"
+            echo "  2) /usr/local/bin       (system-wide, needs sudo)"
+            printf "Choice [1]: "
+            read -r reply
+            [ "${reply:-1}" != "2" ] || where="/usr/local/bin"
+        fi
+    fi
+    if ! install_command "${where}"; then
+        log "the lets-code command was not installed (see above); the configuration is saved. Later: lets-code install"
+    elif [ -n "${INSTALLED}" ] && ! on_path "$(dirname "${INSTALLED}")"; then
+        # offer to persist the directory in the shell profile
+        local profile bindir
+        bindir="$(dirname "${INSTALLED}")"
+        case "$(basename "${SHELL:-/bin/sh}")" in
+            zsh)  profile="${HOME}/.zshrc" ;;
+            bash) if [ "$(uname)" = "Darwin" ]; then profile="${HOME}/.bash_profile"; else profile="${HOME}/.bashrc"; fi ;;
+            *)    profile="" ;;
         esac
+        echo ""
+        echo "${bindir} is not on your PATH, so 'lets-code' won't be found yet."
+        if [ -n "${profile}" ]; then
+            printf "Add '%s' to %s? [Y/n] " "$(path_line "${bindir}")" "${profile}"
+            read -r reply
+            case "${reply}" in n|N)
+                echo "Add it manually, then restart your shell." ;;
+            *)
+                printf '\n# added by lets-code setup\n%s\n' "$(path_line "${bindir}")" >> "${profile}"
+                log "PATH line appended to ${profile} — restart your shell (or: source ${profile})" ;;
+            esac
+        else
+            echo "Add this line to your shell profile, then restart your shell:"
+            echo "    $(path_line "${bindir}")"
+        fi
+    elif ! on_windows; then
+        log "command registered: ${INSTALLED}"
     fi
-    # verify registration
-    if command -v lets-code >/dev/null 2>&1; then
-        log "command registered: $(command -v lets-code)"
-    else
-        log "command will be available in a fresh shell."
-    fi
-    fi   # (not on Windows)
 
     # 8. live test
     echo ""
@@ -25601,8 +25592,9 @@ c-agents|custom|your own agents|an agent file (name, description, tools, role, p
 c-modes|custom|your own modes and roles|a manifest per user and per project says which tools, paths and commands a mode or a subagent's role allows, asks about or denies|run `lets-code mandate init` for a project manifest
 c-project|custom|project instructions, skills, commands and MCP servers|CLAUDE.md or AGENTS.md, skills, /commands, permission rules and MCP servers of a project set up for Claude Code are used as they are|the Claude Code adapter; setup imports MCP servers other clients have
 c-presets|custom|presets, themes and the footer|other servers saved under names and launched as lets-code --<name>; the lets-code theme or pi's; a minimal or full footer|saved with `lets-code setup preset <name>`; /settings; /metrics
-setup|cli|setup|interactive onboarding; another server under a name with setup preset <name>|lets-code setup; lets-code presets lists them, lets-code --<name> launches one
-update|cli|update|replaces lets-code with the latest release, or with the latest commit on main, and records what changed|lets-code update; lets-code update --snapshot
+setup|cli|setup|interactive onboarding, which also installs the lets-code command; another server under a name with setup preset <name>|lets-code setup (not installed yet: npx @civitas-cerebrum/lets-code setup); lets-code presets lists them, lets-code --<name> launches one
+install|cli|install|makes this lets-code the lets-code command without onboarding: over the one on PATH, else a copy in ~/.local/bin|npx @civitas-cerebrum/lets-code install; lets-code install --dir <path>
+update|cli|update|replaces lets-code with the latest release, or with the latest commit on main, and records what changed|lets-code update, or npx @civitas-cerebrum/lets-code@latest update; lets-code update --snapshot
 video|cli|video|scans or analyses a video with the vision model on your server|lets-code video scan <video>; lets-code video analyse <video>
 about-cli|cli|about|these facts outside a session|lets-code about; lets-code about --new
 TABLE
@@ -25907,6 +25899,9 @@ PY
 #     moved over the old one, so a lets-code that is running keeps reading
 #     the file it started from
 #   * a git checkout: refused, `git pull` is the update there
+#   * run from npx (`npx @civitas-cerebrum/lets-code@latest update`): the
+#     script in npx's cache is the release already; the command on PATH gets
+#     it (run_update_npx), and with none there this one is installed
 # Extensions and themes are rewritten by the next launch. The update is
 # recorded with its changes (see update_record) for `lets-code about --new`.
 # Endpoints are overridable for tests.
@@ -25921,14 +25916,14 @@ run_update() {  # run_update [--snapshot]
     case "${1:-}" in
         "") ;;
         --snapshot) mode="snapshot" ;;
-        *) log_error "usage: lets-code update [--snapshot]"; exit 1 ;;
+        *) log_error "usage: lets-code update [--snapshot]   (lets-code upgrade is the same)"; exit 1 ;;
     esac
     command -v curl    >/dev/null || { log_error "curl not found."; exit 1; }
     have_python || { log_error "python3 not found."; exit 1; }
     # (forward slashes on Windows, C:/x: bash's dirname splits only at /)
-    self="$(python3 -c 'import os, sys; p = os.path.realpath(sys.argv[1]); print(p.replace(os.sep, "/") if os.name == "nt" else p)' "$0")"
+    self="$(script_real "$0")"
     # Windows: the update runs from a copy (below), started with the script it updates
-    local upcopy=""
+    local upcopy="" old="${LETS_CODE_VERSION}"
     if on_windows && [ -n "${LC_UPDATE_FROM:-}" ]; then
         self="${LC_UPDATE_FROM}"; upcopy="${LC_UPDATE_COPY:-}"
         unset LC_UPDATE_FROM LC_UPDATE_COPY
@@ -25939,6 +25934,15 @@ run_update() {  # run_update [--snapshot]
     if [ -e "${dir}/.git" ] && [ -f "${dir}/package.json" ]; then
         log_error "${self} is a git checkout — update it with: git -C ${dir} pull"
         exit 1
+    fi
+
+    # From npx this script is a visitor: the installed command is updated,
+    # not npx's copy (run_update_npx). It returns for a snapshot over a
+    # copied script: main's file, below, goes over that one.
+    if from_npx "${self}"; then
+        UP_TARGET=""; UP_OLD=""
+        run_update_npx "${mode}" "${self}"
+        self="${UP_TARGET}"; old="${UP_OLD}"; dir="$(dirname "${self}")"
     fi
 
     # On Windows a file a process holds open cannot be replaced, and this
@@ -25955,12 +25959,7 @@ run_update() {  # run_update [--snapshot]
             command -v npm >/dev/null || { log_error "lets-code was installed by npm, but npm is not on PATH."; exit 1; }
             local spec="${UPDATE_PACKAGE}@latest"
             [ "${mode}" = snapshot ] && spec="github:${UPDATE_REPO}"
-            # on Windows the postinstall points npm's .cmd/.ps1 shims at Git
-            # Bash; npm 12 runs it only when allowed
-            local allow=""
-            on_windows && allow="--allow-scripts=${UPDATE_PACKAGE}"
-            log "installed by npm — running: npm install -g ${allow:+${allow} }${spec}"
-            npm install -g ${allow:+"${allow}"} "${spec}" || { log_error "npm install failed — see the npm output above."; exit 1; }
+            npm_global "${spec}" "installed by npm" || exit 1
             log "updated: $("${self}" --version 2>/dev/null || echo lets-code)"
             new_version="$("${self}" --version 2>/dev/null | sed 's/^lets-code //' || true)"
             [ -z "${new_version}" ] || [ "${new_version}" = "${LETS_CODE_VERSION}" ] || update_record "${mode}" "${LETS_CODE_VERSION}" "${new_version}"
@@ -25976,8 +25975,8 @@ run_update() {  # run_update [--snapshot]
         fi
         new_version="$(printf '%s' "${json}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')" \
             || { log_error "unexpected answer from ${UPDATE_REGISTRY}."; exit 1; }
-        if [ "${new_version}" = "${LETS_CODE_VERSION}" ]; then
-            log "already up to date (${LETS_CODE_VERSION})."
+        if [ "${new_version}" = "${old}" ]; then
+            log "already up to date (${old})."
             exit 0
         fi
         url="$(printf '%s' "${json}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["dist"]["tarball"])')"
@@ -26005,8 +26004,8 @@ PY
         sha="$(printf '%s' "${json}" | python3 -c 'import json, sys; print(json.load(sys.stdin)["sha"])')" \
             || { log_error "unexpected answer from ${UPDATE_GITHUB_API}."; exit 1; }
         new_version="main-$(printf '%.7s' "${sha}")"
-        if [ "${new_version}" = "${LETS_CODE_VERSION}" ]; then
-            log "already up to date (${LETS_CODE_VERSION})."
+        if [ "${new_version}" = "${old}" ]; then
+            log "already up to date (${old})."
             exit 0
         fi
         log "downloading lets-code at main ($(printf '%.7s' "${sha}")) ..."
@@ -26032,21 +26031,234 @@ PY
         exit 0
     fi
 
-    # replace by rename in the same directory (sudo when it is not ours)
-    if [ -w "${dir}" ]; then
-        cp "${tmp}/new" "${dir}/.lets-code.update.$$" && chmod 755 "${dir}/.lets-code.update.$$" \
-            && mv -f "${dir}/.lets-code.update.$$" "${self}" \
-            || { rm -f "${dir}/.lets-code.update.$$"; log_error "could not replace ${self}."; exit 1; }
-    elif command -v sudo >/dev/null 2>&1; then
-        log "${dir} is not writable — using sudo to replace ${self}"
-        sudo install -m 755 "${tmp}/new" "${dir}/.lets-code.update.$$" && sudo mv -f "${dir}/.lets-code.update.$$" "${self}" \
-            || { log_error "could not replace ${self}."; exit 1; }
-    else
-        log_error "${dir} is not writable — re-run as a user who can write ${self}."
-        exit 1
+    replace_script "${tmp}/new" "${self}" || exit 1
+    log "updated ${self}: ${old} -> ${new_version}"
+    update_record "${mode}" "${old}" "${new_version}" "${sha:-}"
+    exit 0
+}
+
+# ----------------------------------------------------------------- install
+# `lets-code install` makes this lets-code the `lets-code` command: no
+# onboarding, no question. It is what `npx @civitas-cerebrum/lets-code
+# install` runs, the last step of setup, and what `update` does from npx
+# (see run_update_npx). What is on PATH decides:
+#   * a copied script (not this file, not npx's cache): replaced where it is
+#   * an npm global install: npm installs this version over it
+#   * a git checkout: refused, `git pull` is the update there
+#   * nothing: copied to ~/.local/bin/lets-code (--dir <path>: there;
+#     --system: /usr/local/bin, with sudo)
+#   * Windows: always npm install -g (cmd and PowerShell need npm's shims)
+# No shell profile is edited here: the PATH line is printed when it is needed.
+script_real() {  # script_real <path>: its real path (forward slashes on Windows)
+    python3 -c 'import os, sys; p = os.path.realpath(sys.argv[1]); print(p.replace(os.sep, "/") if os.name == "nt" else p)' "$1"
+}
+# from_npx <real path of this script>: true when it runs from npx's cache,
+# not from an install. The script is in a node_modules there, and either the
+# path names npx's directory (<npm cache>/_npx/<hash>/) or npm says it is
+# running `exec` (npx) and the script lies inside npm's cache.
+from_npx() {
+    local cache
+    case "$1" in */node_modules/*) ;; *) return 1 ;; esac
+    case "$1" in */_npx/*) return 0 ;; esac
+    [ "${npm_command:-}" = exec ] && [ -n "${npm_config_cache:-}" ] || return 1
+    cache="$(script_real "${npm_config_cache}")"
+    case "$1" in "${cache}"/*) return 0 ;; esac
+    return 1
+}
+# find_installed <real path of this script>: the `lets-code` command on PATH
+# that is not this script. INST_KIND: none | self (this script is the
+# command) | copy | npm | checkout; INST_PATH: as PATH finds it; INST_REAL:
+# the file behind it. npx puts its own node_modules/.bin on PATH, and a
+# project's: neither is an installed command.
+find_installed() {
+    local out
+    INST_KIND=none; INST_PATH=""; INST_REAL=""
+    # (python3 -c, not a here-document: bash 3.2 cannot read one inside $( ))
+    out="$(python3 -c '
+import os, sys
+me, win = os.path.realpath(sys.argv[1]), os.name == "nt"
+norm = lambda p: p.replace(os.sep, "/")
+found, is_self = None, False
+for d in os.environ.get("PATH", "").split(os.pathsep):
+    p = os.path.join(d, "lets-code") if d else ""
+    if not p or not os.path.isfile(p) or not (win or os.access(p, os.X_OK)): continue
+    r = os.path.realpath(p); rn = norm(r)
+    if r == me:
+        is_self = True; continue
+    if "/_npx/" in rn or norm(d).rstrip("/").endswith("/node_modules/.bin"): continue
+    here = os.path.dirname(r)
+    if win or "/node_modules/" in rn: kind = "npm"     # Windows: the shim npm wrote, a file of its own
+    elif os.path.exists(os.path.join(here, ".git")) and os.path.isfile(os.path.join(here, "package.json")): kind = "checkout"
+    else: kind = "copy"
+    found = (kind, norm(p), rn)
+    break
+print("\t".join(found) if found else "self" if is_self else "none")
+' "$1")" || return 0
+    IFS=$'\t' read -r INST_KIND INST_PATH INST_REAL <<< "${out}"
+    if [ "${INST_KIND}" = self ]; then
+        INST_PATH="$1"; INST_REAL="$1"
+        ! from_npx "$1" || { INST_KIND=none; INST_PATH=""; INST_REAL=""; }
     fi
-    log "updated ${self}: ${LETS_CODE_VERSION} -> ${new_version}"
-    update_record "${mode}" "${LETS_CODE_VERSION}" "${new_version}" "${sha:-}"
+    return 0
+}
+installed_version() {  # installed_version <command path>: what its --version says ("" when it says nothing)
+    "$1" --version 2>/dev/null | sed -n 's/^lets-code //p' | head -n 1 || true
+}
+# replace_script <new> <target>: by rename in the target's directory (sudo
+# when it is not ours), so a lets-code that is running keeps reading the
+# file it started from
+replace_script() {
+    local new="$1" target="$2" dir
+    dir="$(dirname "$2")"
+    if [ -w "${dir}" ]; then
+        cp "${new}" "${dir}/.lets-code.update.$$" && chmod 755 "${dir}/.lets-code.update.$$" \
+            && mv -f "${dir}/.lets-code.update.$$" "${target}" \
+            || { rm -f "${dir}/.lets-code.update.$$"; log_error "could not replace ${target}."; return 1; }
+    elif command -v sudo >/dev/null 2>&1; then
+        log "${dir} is not writable — using sudo to replace ${target}"
+        sudo install -m 755 "${new}" "${dir}/.lets-code.update.$$" && sudo mv -f "${dir}/.lets-code.update.$$" "${target}" \
+            || { log_error "could not replace ${target}."; return 1; }
+    else
+        log_error "${dir} is not writable — re-run as a user who can write ${target}."
+        return 1
+    fi
+}
+# npm_global <spec> <why>: npm install -g <spec>. On Windows the postinstall
+# points npm's .cmd/.ps1 shims at Git Bash; npm 12 runs it only when allowed.
+npm_global() {
+    local allow=""
+    on_windows && allow="--allow-scripts=${UPDATE_PACKAGE}"
+    log "$2 — running: npm install -g ${allow:+${allow} }$1"
+    npm install -g ${allow:+"${allow}"} "$1" || { log_error "npm install failed — see the npm output above."; return 1; }
+}
+npm_this_version() {  # the npm spec of this script: its release, or main for a version that is none (dev, main-<commit>)
+    case "${LETS_CODE_VERSION}" in [0-9]*) echo "${UPDATE_PACKAGE}@${LETS_CODE_VERSION}" ;; *) echo "github:${UPDATE_REPO}" ;; esac
+}
+# install_command [<dir>]: this script as the lets-code command (the table
+# above); with <dir>, a copy there whatever PATH holds. 0 when the command is
+# there afterwards; INSTALLED is its path ("" where npm placed it on Windows).
+install_command() {
+    local dir="${1:-}" self target old=""
+    INSTALLED=""
+    self="$(script_real "$0")"
+    if on_windows; then
+        [ -z "${dir}" ] || { log_error "on Windows lets-code is installed by npm (its shims run it from cmd, PowerShell and Git Bash): --dir and --system do not apply."; return 1; }
+        find_installed "${self}"
+        [ "${INST_KIND}" = none ] || old="$(installed_version "${INST_PATH}")"
+        if [ "${INST_KIND}" = self ] || [ "${old:-none}" = "${LETS_CODE_VERSION}" ]; then
+            log "command: lets-code ${LETS_CODE_VERSION} (npm's shims run it from cmd, PowerShell and Git Bash)"
+            return 0
+        fi
+        if [ -e "$(dirname "${self}")/.git" ]; then
+            log "this is a git checkout: on Windows the command comes from npm — npm install -g --allow-scripts=${UPDATE_PACKAGE} ${UPDATE_PACKAGE}"
+            return 1
+        fi
+        command -v npm >/dev/null || { log_error "npm is not on PATH: on Windows the lets-code command comes from npm (install Node.js, then run this again)."; return 1; }
+        npm_global "$(npm_this_version)" "on Windows the lets-code command comes from npm" || return 1
+        log "installed lets-code ${LETS_CODE_VERSION}${old:+ (was ${old})}: npm's shims run it from cmd, PowerShell and Git Bash"
+        return 0
+    fi
+    if [ -n "${dir}" ]; then
+        mkdir -p "${dir}" 2>/dev/null || sudo mkdir -p "${dir}" || { log_error "could not create ${dir}."; return 1; }
+        target="$(cd "${dir}" && pwd)/lets-code"
+    else
+        find_installed "${self}"
+        case "${INST_KIND}" in
+            copy) target="${INST_REAL}"; INSTALLED="${INST_PATH}" ;;
+            npm)
+                old="$(installed_version "${INST_PATH}")"; INSTALLED="${INST_PATH}"
+                if [ "${old}" = "${LETS_CODE_VERSION}" ]; then log "already installed by npm: ${INST_PATH} (${old})"; return 0; fi
+                command -v npm >/dev/null || { log_error "${INST_PATH} was installed by npm, but npm is not on PATH."; return 1; }
+                npm_global "$(npm_this_version)" "${INST_PATH} was installed by npm" || return 1
+                log "updated ${INST_PATH}: ${old:-unknown} -> $(installed_version "${INST_PATH}")"
+                return 0 ;;
+            checkout)
+                log_error "${INST_REAL} is a git checkout — update it with: git -C $(dirname "${INST_REAL}") pull  (a copy elsewhere: lets-code install --dir <path>)"
+                return 1 ;;
+            *)  target="${HOME}/.local/bin/lets-code"
+                mkdir -p "${HOME}/.local/bin" || { log_error "could not create ${HOME}/.local/bin."; return 1; } ;;
+        esac
+    fi
+    [ -n "${INSTALLED}" ] || INSTALLED="${target}"
+    if [ "${self}" -ef "${target}" ]; then
+        chmod +x "${target}" 2>/dev/null || true
+        log "this is the installed command: ${target} (${LETS_CODE_VERSION})"
+        return 0
+    fi
+    if [ -f "${target}" ]; then
+        if cmp -s "${self}" "${target}" && [ -x "${target}" ]; then log "already installed: ${target} (${LETS_CODE_VERSION})"; return 0; fi
+        old="$(installed_version "${target}")"
+    fi
+    bash -n "${self}" 2>/dev/null || { log_error "${self} does not parse as bash — not installed."; return 1; }
+    replace_script "${self}" "${target}" || return 1
+    if [ -n "${old}" ]; then log "replaced ${target}: ${old} -> ${LETS_CODE_VERSION}"; else log "installed ${target} (${LETS_CODE_VERSION})"; fi
+}
+path_line() {  # path_line <dir>: the profile line that puts it on PATH
+    if [ "$1" = "${HOME}/.local/bin" ]; then printf 'export PATH="$HOME/.local/bin:$PATH"\n'; else printf 'export PATH="%s:$PATH"\n' "$1"; fi
+}
+on_path() { case ":${PATH}:" in *":$1:"*) return 0 ;; esac; return 1; }   # on_path <dir>
+run_install() {  # run_install [--dir <path> | --system]
+    local dir=""
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dir)    [ -n "${2:-}" ] || { log_error "usage: lets-code install [--dir <path> | --system]"; exit 1; }; dir="$2"; shift 2 ;;
+            --dir=?*) dir="${1#--dir=}"; shift ;;
+            --system) dir="/usr/local/bin"; shift ;;
+            *) log_error "usage: lets-code install [--dir <path> | --system]"; exit 1 ;;
+        esac
+    done
+    have_python || { log_error "python3 not found."; exit 1; }
+    install_command "${dir}" || exit 1
+    if [ -n "${INSTALLED}" ] && ! on_path "$(dirname "${INSTALLED}")"; then
+        log "$(dirname "${INSTALLED}") is not on your PATH yet: add this line to your shell profile, then open a new shell:"
+        echo "    $(path_line "$(dirname "${INSTALLED}")")"
+    fi
+    [ -f "${CONFIG_FILE}" ] || log "next: lets-code setup   (your server, token and model; a Claude subscription and no server: lets-code --claude)"
+    exit 0
+}
+# run_update_npx <mode> <real path of this script>: `npx
+# @civitas-cerebrum/lets-code@latest update`. This script is the release that
+# was asked for, in npx's cache; the command the person runs is the one on
+# PATH, and that is what gets this version (no second download). Returns
+# only for a snapshot over a copied script, with UP_TARGET and UP_OLD set:
+# run_update goes on to main's file from there.
+run_update_npx() {
+    local mode="$1" self="$2" old new
+    find_installed "${self}"
+    case "${INST_KIND}" in
+        none)
+            log "no lets-code command is installed yet — installing this one (${LETS_CODE_VERSION})"
+            # (a snapshot: this version first, then main's file over it; on
+            # Windows npm installs, and this version is what it gets)
+            if [ "${mode}" = snapshot ] && ! on_windows; then
+                install_command "" || exit 1
+                UP_TARGET="$(script_real "${INSTALLED}")"; UP_OLD="${LETS_CODE_VERSION}"
+                return 0
+            fi
+            run_install ;;
+        checkout)
+            log_error "${INST_REAL} is a git checkout — update it with: git -C $(dirname "${INST_REAL}") pull"
+            exit 1 ;;
+    esac
+    old="$(installed_version "${INST_PATH}")"; old="${old:-unknown}"
+    if [ "${INST_KIND}" = copy ] && [ "${mode}" = snapshot ]; then UP_TARGET="${INST_REAL}"; UP_OLD="${old}"; return 0; fi
+    if [ "${mode}" = release ] && [ "${old}" = "${LETS_CODE_VERSION}" ]; then
+        log "already up to date (${old}): ${INST_PATH}"
+        exit 0
+    fi
+    if [ "${INST_KIND}" = npm ]; then
+        command -v npm >/dev/null || { log_error "${INST_PATH} was installed by npm, but npm is not on PATH."; exit 1; }
+        if [ "${mode}" = snapshot ]; then new="github:${UPDATE_REPO}"; else new="$(npm_this_version)"; fi
+        npm_global "${new}" "${INST_PATH} was installed by npm" || exit 1
+        new="$(installed_version "${INST_PATH}")"
+        log "updated ${INST_PATH}: ${old} -> ${new:-unknown}"
+        [ -z "${new}" ] || [ "${new}" = "${old}" ] || update_record "${mode}" "${old}" "${new}"
+        exit 0
+    fi
+    bash -n "${self}" 2>/dev/null || { log_error "${self} does not parse as bash — not installed."; exit 1; }
+    replace_script "${self}" "${INST_REAL}" || exit 1
+    log "updated ${INST_REAL}: ${old} -> ${LETS_CODE_VERSION}"
+    update_record release "${old}" "${LETS_CODE_VERSION}"
     exit 0
 }
 
@@ -26062,7 +26274,9 @@ if [ "${1:-}" = "setup" ]; then
 fi
 [ "${1:-}" = "presets" ] && list_presets
 [ "${1:-}" = "claude-remote" ] && claude_remote
-[ "${1:-}" = "update" ] && run_update "${2:-}"
+[ "${1:-}" = "install" ] && { shift; run_install "$@"; }
+# (upgrade: the word many type for it; without this it would go to pi as a prompt)
+case "${1:-}" in update|upgrade) run_update "${2:-}" ;; esac
 case "${1:-}" in --version|-V) echo "lets-code ${LETS_CODE_VERSION}"; exit 0 ;; esac
 [ "${1:-}" = "mandate" ] && { [ "${2:-}" = "init" ] || { log_error "usage: lets-code mandate init [--global]"; exit 1; }; mandate_init "${3:-}"; }
 case "${1:-}" in sessions|message) sessions_cli "$@" ;; esac
@@ -26440,7 +26654,15 @@ if [ "${BACKEND}" = claude ]; then
 fi
 
 if [ -z "${ENDPOINTS}" ] && [ -z "${URL_OVERRIDE}" ]; then
-    log_error "no configuration found. Run:  lets-code setup   (Claude subscriber, no server? lets-code --claude needs no setup)"
+    # (from npx with no command installed, the command to type is npx's)
+    lc_cmd="lets-code"
+    case "$0" in *node_modules*)
+        if lc_self="$(script_real "$0" 2>/dev/null)" && from_npx "${lc_self}"; then
+            find_installed "${lc_self}"
+            [ "${INST_KIND}" != none ] || lc_cmd="npx ${UPDATE_PACKAGE}"
+        fi ;;
+    esac
+    log_error "no configuration found. Run:  ${lc_cmd} setup   (Claude subscriber, no server? ${lc_cmd} --claude needs no setup)"
     exit 1
 fi
 
@@ -27104,6 +27326,17 @@ banner() {
 if [ "${VERBOSE}" = true ]; then
     log "connecting: ${PRESET:+preset ${PRESET}  }${BASE_URL}  harness: ${HARNESS}  model: ${MODEL}  context: ${CONTEXT}  output cap: ${OUTPUT_CAP}  vision: ${VISION}  thinking: ${THINKING_DESC}${DT_DESC}  api: ${API}  ${MG_DESC}  ${GG_DESC}  ${AG_DESC}  grounding guard is $( [ "${LETS_CODE_GROUNDING_ON:-}" = 1 ] && echo on || echo off )${FEAT_DESC:+  ${FEAT_DESC}}${SESSION_DESC:+  ${SESSION_DESC}}"
 fi
+# A launch from npx's cache with no lets-code command on PATH: one line on
+# how to keep it (stderr: print mode's stdout is pi's alone). Not in a
+# subagent's launch, and nothing once a command is installed.
+case "$0" in
+    *node_modules*)
+        if [ -z "${LETS_CODE_SUBAGENT_DEPTH:-}" ] && lc_self="$(script_real "$0" 2>/dev/null)" && from_npx "${lc_self}"; then
+            find_installed "${lc_self}"
+            [ "${INST_KIND}" != none ] || log "running from npx — to keep lets-code as a command: npx ${UPDATE_PACKAGE} install" >&2
+        fi
+        unset lc_self ;;
+esac
 banner
 # Print and JSON mode read piped stdin to its end before the prompt goes
 # out: a caller that leaves stdin an open pipe it never writes (a subprocess

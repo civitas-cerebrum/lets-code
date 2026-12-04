@@ -9,6 +9,13 @@ model on your own hardware:
   (with per-level budgets the server enforces) and vision, probed from the
   server; the output cap reserved in pi's compaction settings so a session
   never overflows
+- install and update through npx: `npx @civitas-cerebrum/lets-code setup`
+  onboards and installs the command, `npx @civitas-cerebrum/lets-code install`
+  installs the command alone (over the `lets-code` on PATH, else
+  `~/.local/bin`; `--dir`, `--system`), and `npx
+  @civitas-cerebrum/lets-code@latest update` updates the installed command,
+  not npx's copy; a launch from npx with no command installed says how to
+  keep it
 - Windows: runs in Git Bash (as pi does) from PowerShell, cmd, Windows
   Terminal or Git Bash, installed with `npm install -g
   --allow-scripts=@civitas-cerebrum/lets-code @civitas-cerebrum/lets-code`;

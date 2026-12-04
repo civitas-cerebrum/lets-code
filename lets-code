@@ -235,7 +235,7 @@
 #                LETS_CODE_ABOUT (true|false), LETS_CODE_ABOUT_LOG (<file>: one JSON line per prompt, what was asked and given)
 #                LETS_CODE_SESSION_TAG (true|false), LETS_CODE_METRICS (true|false), LETS_CODE_METRICS_LOG (<file>), LETS_CODE_AGENT_GUARD (true|false), LETS_CODE_GROUNDING (true|false), LETS_CODE_BASH_TIMEOUT (s, default 300, 0 = none),
 #                LETS_CODE_WRAP_TURNS (6, 0 = off), LETS_CODE_WRAP_MINUTES (5), LETS_CODE_FIRM_STOP (0|1), LETS_CODE_TEMPLATE_EFFORT (auto|neutral|off),
-#                LETS_CODE_LOOP_NUDGE (2), LETS_CODE_LOOP_STOP (2; 0 = off), LETS_CODE_NEAR_NUDGE (5), LETS_CODE_NEAR_STOP (9; 0 = off)
+#                LETS_CODE_LOOP_NUDGE (2), LETS_CODE_LOOP_STOP (2; 0 = off), LETS_CODE_NEAR_NUDGE (5), LETS_CODE_NEAR_STOP (9; 0 = off), LETS_CODE_TAB_TITLE (0: pi's own tab title)
 #                LETS_CODE_OPENROUTER_PROVIDER (pin upstream providers, comma-separated, no fallbacks)
 # Needs: bash >= 3.2 (stock macOS is fine), curl, python3, pi CLI
 # (auto-installed on request).
@@ -1790,7 +1790,63 @@ mem_guard_exec() {  # mem_guard_exec <cmd> [args...] -- replaces this process
             log "note: this terminal gives Windows programs no console, so pi may start without its UI. Run lets-code from Windows Terminal or PowerShell, or as: winpty lets-code"
         fi
     fi
+    pi_tab_exec "$@"
     exec "$@"
+}
+
+# The launcher pi_tab_exec starts pi through: <dir>/pi (see there).
+pi_write_tab_launcher() {  # pi_write_tab_launcher <dir>
+    local dir="$1"
+    cat > "${dir}/pi.tmp.$$" <<'JS' || return 1
+// Written by lets-code (the launcher behind "lets-code pi"); regenerated on launch, edits are overwritten.
+// Started as `node pi` from this folder: goes back to the folder lets-code was started in, keeps pi from
+// overwriting the process arguments (see pi_tab_exec in lets-code), and runs pi with its options.
+const cwd = process.env.LETS_CODE_LAUNCH_CWD, entry = process.env.LETS_CODE_LAUNCH_PI;
+let args = [];
+try { args = JSON.parse(process.env.LETS_CODE_LAUNCH_ARGV || "[]"); } catch {}
+for (const k of ["LETS_CODE_LAUNCH_CWD", "LETS_CODE_LAUNCH_PI", "LETS_CODE_LAUNCH_ARGV"]) delete process.env[k];
+if (cwd) { try { process.chdir(cwd); process.env.PWD = cwd; } catch {} }
+try { Object.defineProperty(process, "title", { get: () => "lets-code", set: () => {}, configurable: true, enumerable: true }); } catch {}
+if (!entry) { console.error("lets-code: no pi to start (LETS_CODE_LAUNCH_PI is empty)"); process.exit(1); }
+process.argv = [process.argv[0], entry, ...args];
+import(require("node:url").pathToFileURL(entry).href).catch((e) => { console.error(e); process.exit(1); });
+JS
+    mv -f "${dir}/pi.tmp.$$" "${dir}/pi" 2>/dev/null || { rm -f "${dir}/pi.tmp.$$"; return 1; }
+}
+
+# macOS, an interactive launch: pi sets its process title to "pi", which on
+# macOS overwrites the arguments the process was started with. A reader of
+# those arguments that takes the next strings it finds (Terminal's tab title
+# does) then shows the first few environment variables instead:
+# "pi SHELL=/bin/zsh ... LETS_CODE_TOKEN=<the token> ...", in every tab.
+# Here pi is started through a small launcher, as "lets-code pi": the
+# launcher leaves the process title alone, takes pi's options from the
+# environment (so none is on show) and hands over to pi's own entry. The tab
+# then reads <folder> — <title> — lets-code pi. Returns when it does not
+# apply or cannot be done (the caller then starts pi as before).
+# LETS_CODE_TAB_TITLE=0 turns it off.
+pi_tab_exec() {  # pi_tab_exec pi [args...]
+    [ "${1:-}" = pi ] && [ "$(uname -s 2>/dev/null)" = Darwin ] || return 0
+    [ -t 0 ] && [ -t 1 ] && [ -z "${LC_RPC_OUT:-}" ] || return 0
+    case "$(printf '%s' "${LETS_CODE_TAB_TITLE:-}" | tr '[:upper:]' '[:lower:]')" in 0|false|off|no) return 0 ;; esac
+    command -v node >/dev/null 2>&1 || return 0
+    local entry dir here="${PWD}" was="${OLDPWD-}" argv
+    entry="$(python3 -c 'import os, shutil, sys; p = shutil.which("pi"); print(os.path.realpath(p) if p else "")' 2>/dev/null)" || return 0
+    [ -n "${entry}" ] && [ -f "${entry}" ] || return 0
+    # only pi as a node script (its npm install); a compiled pi sets no such title through node
+    head -n 1 "${entry}" 2>/dev/null | grep -q 'node' || return 0
+    shift
+    argv="$(python3 -c 'import json, sys; print(json.dumps(sys.argv[1:]))' "$@" 2>/dev/null)" || return 0
+    dir="${PI_AGENT_DIR}/lets-code-launch"
+    mkdir -p "${dir}" 2>/dev/null || return 0
+    pi_write_tab_launcher "${dir}" || return 0
+    cd "${dir}" 2>/dev/null || return 0
+    export LETS_CODE_LAUNCH_CWD="${here}" LETS_CODE_LAUNCH_PI="${entry}" LETS_CODE_LAUNCH_ARGV="${argv}"
+    PWD="${here}" OLDPWD="${was}" exec -a lets-code node pi
+    # exec failed: back to where we were, and the caller starts pi as before
+    cd "${here}" 2>/dev/null || true
+    unset LETS_CODE_LAUNCH_CWD LETS_CODE_LAUNCH_PI LETS_CODE_LAUNCH_ARGV
+    return 0
 }
 
 # Footer and metrics: replaces pi's footer with lets-code's own, in one
@@ -2084,8 +2140,53 @@ function autoCompaction(): boolean {
 	} catch { return true; }
 }
 
+// The tab title: a mark (◐ while the model works, ✦ when it waits for you) and what the session is about:
+// its name, else the start of its first prompt. pi writes "π - <folder>", which says the same in every tab
+// of a project. Terminal.app puts the folder and the program around the title itself; elsewhere the folder
+// is added. LETS_CODE_TAB_TITLE=0 leaves pi's title.
+export function tabTitle(o: { name?: string; prompt?: string; folder?: string; busy?: boolean; withFolder?: boolean }): string {
+	const clean = (x: unknown) => String(x ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+	let t = clean(o.name) || clean(o.prompt);
+	if (t.length > 48) t = t.slice(0, 47).trimEnd() + "…";
+	const head = `${o.busy ? "◐" : "✦"} ${t || "lets-code"}`;
+	const folder = clean(o.folder);
+	return o.withFolder && folder ? `${head} — ${folder}` : head;
+}
+
 export default function (pi: ExtensionAPI) {
 	if (process.env.LETS_CODE_METRICS_ON === undefined) return;
+	{
+		const on = !/^(0|false|off|no)$/i.test((process.env.LETS_CODE_TAB_TITLE ?? "").trim()) && !(Number(process.env.LETS_CODE_SUBAGENT_DEPTH) > 0);
+		let tctx: any, prompt = "", busy = false, again: ReturnType<typeof setTimeout> | undefined;
+		const firstPrompt = (c: any): string => {
+			try {
+				for (const e of c?.sessionManager?.getBranch?.() ?? c?.sessionManager?.getEntries?.() ?? []) {
+					const m = e?.message;
+					if (m?.role !== "user") continue;
+					const text = typeof m.content === "string" ? m.content : (m.content ?? []).map((x: any) => x?.text ?? "").join(" ");
+					if (text.trim()) return text;
+				}
+			} catch {}
+			return "";
+		};
+		const apply = () => {
+			const c = tctx;
+			if (!on || !c?.hasUI || typeof c?.ui?.setTitle !== "function") return;
+			let folder = "";
+			try { folder = String(c.sessionManager?.getCwd?.() ?? c.cwd ?? process.cwd()).replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? ""; } catch {}
+			try {
+				c.ui.setTitle(tabTitle({ name: c.sessionManager?.getSessionName?.(), prompt, folder, busy, withFolder: process.env.TERM_PROGRAM !== "Apple_Terminal" }));
+			} catch {}
+		};
+		// pi writes its own title when it starts and when the session is renamed: ours goes after it
+		const soon = () => { apply(); if (again !== undefined) clearTimeout(again); again = setTimeout(apply, 1500); (again as { unref?: () => void }).unref?.(); };
+		pi.on("session_start", (_e: any, ctx: any) => { tctx = ctx; prompt = firstPrompt(ctx); busy = false; soon(); });
+		pi.on("before_agent_start", (event: any, ctx: any) => { tctx = ctx ?? tctx; if (!prompt && typeof event?.prompt === "string") prompt = event.prompt; return undefined; });
+		pi.on("agent_start", (_e: any, ctx: any) => { tctx = ctx ?? tctx; busy = true; apply(); });
+		pi.on("turn_end", () => { apply(); });
+		pi.on("agent_end", () => { busy = false; apply(); });
+		pi.on("agent_settled", () => { busy = false; soon(); });
+	}
 	let full = process.env.LETS_CODE_METRICS_ON === "1";
 	let sentAt: number | undefined, firstAt: number | undefined, chars = 0;
 	let totalOut = 0, totalMs = 0, frame = 0, glyph = "";

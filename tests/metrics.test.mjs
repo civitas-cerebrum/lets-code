@@ -168,6 +168,42 @@ try {
 		n.ev("session_start");
 		t("full: the server did not say: the served name", n.foot()[0].endsWith(" borealis-shim • medium"), true);
 	}
+	{
+		// the tab title: a mark and what the session is about (pi's own is "π - <folder>" in every tab of a project)
+		const T = x.mod.tabTitle;
+		t("tab title: nothing yet", T({ folder: "app" }), "✦ lets-code");
+		t("tab title: the first prompt, while it works", T({ prompt: "fix the login redirect", busy: true }), "◐ fix the login redirect");
+		t("tab title: the session's name comes first", T({ name: "billing refactor", prompt: "fix the login redirect" }), "✦ billing refactor");
+		t("tab title: a long prompt is cut, line breaks and control characters go", T({ prompt: "please look at\nthe parser \u001b]0;x\u0007 and tell me why the third test in the suite keeps failing on CI" }), "✦ please look at the parser ]0;x and tell me why…");
+		t("tab title: the folder where the terminal does not show it", T({ prompt: "hi", folder: "app", withFolder: true }), "✦ hi — app");
+		// the events: pi's own title comes back at start and on a rename, ours is written after it
+		const run = async (env, { hasUI = true, name, entries = [] } = {}) => {
+			for (const k of ["LETS_CODE_TAB_TITLE", "LETS_CODE_SUBAGENT_DEPTH", "TERM_PROGRAM"]) delete process.env[k];
+			Object.assign(process.env, { LETS_CODE_METRICS_ON: "0" }, env);
+			const hs = {}, titles = [];
+			x.mod.default({ on(ev, h) { (hs[ev] ??= []).push(h); }, registerCommand() {}, getThinkingLevel: () => "medium" });
+			const ctx = { hasUI, cwd: "/w/app", ui: { setTitle: (s) => titles.push(s), setFooter() {}, setStatus() {}, notify() {} },
+				sessionManager: { getEntries: () => entries, getCwd: () => "/w/app", getSessionName: () => name }, getContextUsage: () => ({}), model: { id: "m", provider: "lets-code" } };
+			const ev = async (n, e = {}) => { for (const h of hs[n] ?? []) await h(e, ctx); };
+			return { titles, ev };
+		};
+		const a = await run({ TERM_PROGRAM: "Apple_Terminal" });
+		await a.ev("session_start"); await a.ev("before_agent_start", { prompt: "fix the login redirect" }); await a.ev("agent_start"); await a.ev("turn_end"); await a.ev("agent_end"); await a.ev("agent_settled");
+		t("tab title: start, working, done (Terminal.app: no folder)", [a.titles[0], a.titles[1], a.titles[a.titles.length - 1]], ["✦ lets-code", "◐ fix the login redirect", "✦ fix the login redirect"]);
+		await a.ev("before_agent_start", { prompt: "now the logout" }); await a.ev("agent_start");
+		t("tab title: a later prompt does not rename the session", a.titles[a.titles.length - 1], "◐ fix the login redirect");
+		const b = await run({ TERM_PROGRAM: "iTerm.app" }, { name: "billing", entries: [{ message: { role: "user", content: [{ type: "text", text: "earlier prompt" }] } }] });
+		await b.ev("session_start");
+		t("tab title: a named session elsewhere: name and folder", b.titles[0], "✦ billing — app");
+		const c = await run({ TERM_PROGRAM: "iTerm.app" }, { entries: [{ message: { role: "user", content: "resumed work on the parser" } }] });
+		await c.ev("session_start");
+		t("tab title: a resumed session takes its first prompt", c.titles[0], "✦ resumed work on the parser — app");
+		const off = await run({ LETS_CODE_TAB_TITLE: "0" }); await off.ev("session_start"); await off.ev("agent_start");
+		const sub = await run({ LETS_CODE_SUBAGENT_DEPTH: "1" }); await sub.ev("session_start");
+		const noui = await run({}, { hasUI: false }); await noui.ev("session_start");
+		t("tab title: off, in a subagent, without a screen: pi's stays", [off.titles.length, sub.titles.length, noui.titles.length], [0, 0, 0]);
+		for (const k of ["LETS_CODE_TAB_TITLE", "LETS_CODE_SUBAGENT_DEPTH", "TERM_PROGRAM"]) delete process.env[k];
+	}
 	t("full: nothing streamed", x.foot()[1].endsWith(" · 40.0 tok/s · TTFT 1.0s · ~0 out"), true);
 
 	// learned characters per token: 90 tokens for 320 characters

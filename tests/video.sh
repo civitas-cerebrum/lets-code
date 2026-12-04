@@ -524,7 +524,7 @@ with open(os.path.join(here, "chrome.jsonl"), "a") as f: f.write(json.dumps(sys.
 page = open(urllib.request.url2pathname(urllib.parse.urlparse(sys.argv[-1]).path), encoding="utf-8").read()
 if "--dump-dom" in sys.argv and 'setAttribute("data-layout"' in page:   # the proof's layout measure: FAKE_LAYOUT, its glitches
     import html
-    print(f'<html><body data-layout="{html.escape(os.environ.get("FAKE_LAYOUT", "[]"))}"></body></html>'); sys.exit(0)
+    print("<html><body></body></html>" if os.environ.get("FAKE_LAYOUT") == "none" else f'<html><body data-layout="{html.escape(os.environ.get("FAKE_LAYOUT", "[]"))}"></body></html>'); sys.exit(0)
 if "--dump-dom" in sys.argv:   # the measure: the sections times the type scale; four fill a second page, past FAKE_OVER a fourth
     z = re.search(r'zoom: ([\d.]+)', page); load = page.count("<h2>") * (float(z.group(1)) if z else 1.0)
     pages, fill = (4, "0.300") if load > float(os.environ.get("FAKE_OVER", "4.3")) else (2, "0.800" if load >= 3.9 else "0.200")
@@ -625,6 +625,8 @@ t "proof: each problem, with its place" "${rc} $(python3 -c 'import json, sys; p
 set +e; FAKE_LAYOUT='["div.keypoints: no inner padding: its text touches the box", "div.keypoints and div.tablewrap: overlap by 54px"]' vs pdf --proof "${F}/report.json" > "${F}/proof.json" 2> /dev/null; rc=$?; set -e
 t "proof: the layout's glitches, measured in the page" "${rc} $(python3 -c 'import json, sys; print(" | ".join(p["where"] + ": " + p["problem"] for p in json.load(open(sys.argv[1]))["problems"]))' "${F}/proof.json")" "1 layout: div.keypoints: no inner padding: its text touches the box | layout: div.keypoints and div.tablewrap: overlap by 54px"
 t "proof: the layout measure checks the dark theme" "$(grep -c 'is not dark (the house theme)' "${W}")" 1
+set +e; FAKE_LAYOUT=none vs pdf --proof "${F}/report.json" > "${F}/proof.json" 2> /dev/null; rc=$?; set -e
+t "proof: a measure that did not run is a problem, never a pass" "${rc} $(python3 -c 'import json, sys; print([p["problem"][:36] for p in json.load(open(sys.argv[1]))["problems"]])' "${F}/proof.json")" "1 [\"not measured: the page's own script \"]"
 t "proof: the measure on the page as printed, then the sheet" "$(python3 -c 'import json, sys; a = [json.loads(l) for l in open(sys.argv[1])][-2:]; print([x for x in a[0] if x.startswith("--window-size=")][0], "--dump-dom" in a[0], [x for x in a[1] if x.startswith("--screenshot=")] != [])' "${F}/chrome.jsonl")" "--window-size=674,1015 True True"
 touch -t 203001010000 "${F}/bad.json"
 set +e; vs pdf --proof "${F}/bad.json" > "${F}/proof.json" 2> /dev/null; set -e
@@ -647,6 +649,10 @@ PY
     python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["table"]["rows"][0]["cells"][2] = "About " + "protein" * 30 + ".[^1]"; json.dump(d, open(sys.argv[2], "w"))' "${F}/report.json" "${F}/long.json"
     vs pdf --article "${F}/long.json" > /dev/null 2>&1 || true
     set +e; vs pdf --proof "${F}/long.json" > "${F}/proof.json" 2> /dev/null; rc=$?; set -e
+    python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); d["table"]["rows"][0]["cells"][0] = "Misleading"; d["table"]["rows"][0]["cells"][2] = "Marks side by side.[^1][^2]"; json.dump(d, open(sys.argv[2], "w"))' "${F}/report.json" "${F}/rating.json"
+    vs pdf --article "${F}/rating.json" > /dev/null 2>&1 || true
+    set +e; vs pdf --proof "${F}/rating.json" > "${F}/proof.json" 2> /dev/null; rc=$?; set -e
+    t "real browser: a rating is never broken inside a word; marks side by side read 1,2" "${rc} $(q "${F}/proof.json" 'd["problems"]') $(grep -c '<sup class="fn">1,2</sup>' "${F}/rating.html")" "0 [] 1"
     t "real browser: the proof measures the layout: a long word wraps, no glitch" "${rc} $(q "${F}/proof.json" 'd["problems"], d["pages"] >= 1') $(head -c 4 "${F}/long.proof.png" | tail -c 3)" "0 ([], True) PNG"
 fi
 t "the sound chunks not kept"    "$(ls "${A}/speech" | tr '\n' ' ')" "c0001.json c0002.json "

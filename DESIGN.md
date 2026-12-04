@@ -1630,7 +1630,9 @@ The theme is dark, always: the house layout's near-black page, with no theme opt
 
 It then measures the page in Chrome as printed. It finds blocks that run
 past the margin, content that is cut off, boxes with no inner padding,
-and blocks that overlap. Only the outermost glitch is named. The first
+and blocks that overlap. Only the outermost glitch is named. A word broken across lines is a glitch
+too. A measure whose script did not run is itself a problem, so a script
+error cannot pass a page. The first
 real-browser run found one: a long unbroken word in a table cell pushed
 the table past the margin, and cells now wrap.
 

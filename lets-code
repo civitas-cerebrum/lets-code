@@ -2580,6 +2580,8 @@ const SELF: RegExp[] = [
 	new RegExp(`\\b(what|which|list|show|tell|explain|describe)\\b.*\\b(${THINGS}) (of|in|from) ${LC}`, "i"),
 	new RegExp(`\\b(what|which) version of ${LC}|\\b(what|which)(?: is|'s) lets[- ]?code'?s? version\\b`, "i"),
 	new RegExp(`\\b(does|can|could) ${LC} (have|support|offer|provide|do|include|come with)\\b`, "i"),
+	// a yes-or-no question about it: "is lets-code just a launcher?" went unseen in a live session and was answered without the facts
+	new RegExp(`^(?:so,? |and |but |ok,? |okay,? |hey,? |wait,? )?(?:is|isn'?t|was|does|doesn'?t|did|can|could|will|would|should|has|are) ${LC}\\b(?! (?:running|installed|up to date|updated|broken|working|failing|on (?:the |my )?path))`, "i"),
 ];
 // a prompt that opens with a work order is work, whatever it names
 const WORK = /^(please |now |then |and )*(add|update|fix|write|edit|change|refactor|rename|create|implement|remove|delete|test|run|commit|merge|review|debug|build|make|move|port|bump)\b/i;
@@ -2617,7 +2619,7 @@ export function asksWhatsNew(prompt: string): boolean {
 
 // what the model is told with the text: who it is here, and to stay within the facts
 export const LEAD = {
-	facts: "The user asks about you or about lets-code. You are the model named below, working as a coding agent in pi, launched by lets-code. Answer from these facts (lets-code observed them at launch; a feature switched by a slash command since then may differ) and say so when something is not in them:",
+	facts: "The user asks about you or about lets-code. You are the model named below, working as a coding agent in pi inside lets-code. lets-code is not only what launched you: it is the harness you work in, and it ships experts, a software factory, subagents, workflows, working modes, guards and hooks, a memory, sessions and customisations, and changes how pi itself works. When you introduce yourself or lets-code, say what it ships and what it changes, naming the experts, modes and workflows that fit the question, not only which switches are on; do not describe it as just a launcher. Answer from these facts (lets-code observed them at launch; a feature switched by a slash command since then may differ) and say so when something is not in them:",
 	news: "The user asks what changed in lets-code. This is all that is recorded; report it as it is (a change is recorded by its title only: do not describe what it does beyond that), and where no list of changes is recorded say that rather than guessing:",
 };
 
@@ -25471,6 +25473,33 @@ sandbox|feature|sandbox|bash is confined by the OS (bubblewrap on Linux, Seatbel
 backend|feature|backend facts|a question about the model server (which model, context, tok/s) gets the facts lets-code observed at launch|always on; nothing is in context until it is asked
 about|feature|about|a question about lets-code, its features or what the last update brought gets these facts|/about, /about new (always there); ABOUT=false or --no-about turns the prompt-triggered part off
 thinking|internal|thinking memory (removed)||
+w-factory|workflow|software factory|a ticket goes through a pipeline in its own git worktree and branch: the developer plans, the plan is approved, the developer builds with tests, then the expert reviewer, the design reviewer, the tester (where set up), the acceptance judge and the project's test suite check it, with up to five fix rounds|the software-factory expert; approvals are yours, or the orchestrator's in a run it starts
+w-fanout|workflow|parallel work and chains|the subagent tool runs one agent, several in parallel, or a chain where each gets the one before's result; you can switch into a subagent's session, steer it and come back|ask for it, or name the agents
+w-claude|workflow|Claude Code workflows|a project's workflow scripts in .claude run here as they do in Claude Code|automatic where the project has them (the Claude Code adapter)
+m-plan|mode|plan|explores read-only and ends in a numbered plan you approve; executing it returns to the mode before|/plan or ctrl+alt+p (works without the mandate too)
+m-ask|mode|ask|works as usual and asks you before sudo, deletes, installs and writes outside the project|/mode ask
+m-auto|mode|auto|works without asking, inside the guards (the default)|/mode auto
+m-orch|mode|orchestration|plans and hands every change to experts and subagents, has every delivery reviewed, and changes no file itself|/orchestration or /mode orchestration; lets-code --orchestration
+m-yolo|mode|yolo|the rails off|/mode yolo
+m-own|mode|your own|a mode, or a role for a subagent, from a manifest that says which tools, paths and commands are allowed, asked about or denied|run `lets-code mandate init`
+p-discovery|pi|what pi knows about the model|pi is given the true context window, the output cap, the thinking levels with their budgets and whether the model sees images, probed from the server at each launch; its compaction reserve is set so a request cannot overflow the window|every launch, nothing to configure
+p-thinking|pi|thinking sent back|pi sends every earlier turn's thinking with each request; here only the latest turn's goes back|disposable thinking, below
+p-compaction|pi|compaction|a summary request that would not fit the model's window is made in parts|compaction fit, below
+p-bash|pi|bash|pi's bash tool has no default timeout; here a call gets 300 seconds unless it sets its own|the agent guard; LETS_CODE_BASH_TIMEOUT
+p-images|pi|images|pi sends every image of the conversation with each request; here only as many as the server accepts, the newest ones|image limit, below
+p-tools|pi|tools|subagent, expert, memory and message are added to pi's read, bash, edit, write, grep, find and ls|their switches below
+p-prompt|pi|the system prompt|short sections are added (look facts up instead of guessing, verify by running code, one line each for the memory and the experts); facts about the model server or about lets-code only when asked|the guards' switches below
+p-git|pi|where writes go|with the git guard on, the first write moves the work to a pi/* branch, irreversible git commands are refused and the tree is checkpointed|git guard, below
+p-screen|pi|the screen|its own footer and theme, and slash commands pi does not have: /plan, /mode, /orchestration, /experts, /factory, /workflow, /memories, /sessions, /git-guard, /sandbox, /metrics, /disposable-thinking, /about|/settings; /metrics
+p-models|pi|the model list|Claude models through Claude Code beside your server's in /model; each preset a provider of its own|Claude models, below; presets
+p-privacy|pi|privacy|pi's install telemetry is off unless you turned it on, and the token reaches pi through the environment, not through a file pi writes|always
+h-guards|hook|lets-code's own hooks|the guards are hooks on pi's events: before a tool call (a refused git command, a repeated call, an unread file about to be overwritten), on its result (a note, a timeout hint), at the end of a turn and at compaction|the guards' switches below
+h-claude|hook|your hooks|a project's Claude Code hooks (PreToolUse, PostToolUse, UserPromptSubmit, SessionStart, Stop, SubagentStop, PreCompact, SessionEnd, Notification) run on the same events, with Claude's stdin JSON and exit codes|.claude/settings.json in the project (the Claude Code adapter); ~/.claude too with CLAUDE_CODE=all
+c-experts|custom|your own experts|a new expert is designed, written, linted and measured for you, or you write an agent file with `expert: true`; it is listed beside the built-in ones|ask the expert-builder expert; files in the agents folder
+c-agents|custom|your own agents|an agent file (name, description, tools, role, prompt) becomes a subagent the session can delegate to|files in the agents folder (a built-in one you edit is kept once you delete its "Written by lets-code" line)
+c-modes|custom|your own modes and roles|a manifest per user and per project says which tools, paths and commands a mode or a subagent's role allows, asks about or denies|run `lets-code mandate init` for a project manifest
+c-project|custom|project instructions, skills, commands and MCP servers|CLAUDE.md or AGENTS.md, skills, /commands, permission rules and MCP servers of a project set up for Claude Code are used as they are|the Claude Code adapter; setup imports MCP servers other clients have
+c-presets|custom|presets, themes and the footer|other servers saved under names and launched as lets-code --<name>; the lets-code theme or pi's; a minimal or full footer|saved with `lets-code setup preset <name>`; /settings; /metrics
 setup|cli|setup|interactive onboarding; another server under a name with setup preset <name>|lets-code setup; lets-code presets lists them, lets-code --<name> launches one
 update|cli|update|replaces lets-code with the latest release, or with the latest commit on main, and records what changed|lets-code update; lets-code update --snapshot
 video|cli|video|scans or analyses a video with the vision model on your server|lets-code video scan <video>; lets-code video analyse <video>
@@ -25535,6 +25564,7 @@ about_render() {
     LC_AB_TABLE="$(about_table)" LC_AB_ON="${AB_ON:-}" LC_AB_SCOPE="${AB_SCOPE:-config}" LC_AB_VERSION="${LETS_CODE_VERSION}" \
     LC_AB_PI="${AB_PI:-}" LC_AB_MODEL="${AB_MODEL:-}" LC_AB_REAL="${AB_REAL:-}" LC_AB_HOST="${AB_HOST:-}" LC_AB_PRESET="${AB_PRESET:-}" \
     LC_AB_CONTEXT="${AB_CONTEXT:-}" LC_AB_THINKING="${AB_THINKING:-}" LC_AB_VISION="${AB_VISION:-}" LC_AB_NOTES="${AB_NOTES:-}" \
+    LC_AB_AGENTS="$(native_path "${PI_AGENT_DIR}/agents")" LC_AB_STATE="$(native_path "${PI_AGENT_DIR}/lets-code-state.json")" \
     LC_AB_LATER="${AB_LATER:-}" LC_AB_CONFIG="${CONFIG_FILE}" LC_AB_UPDATES="$(native_path "${UPDATES_FILE}")" python3 - "$1" <<'PY'
 import json, os, re, sys
 g = lambda k: os.environ.get("LC_AB_" + k, "")
@@ -25551,7 +25581,7 @@ def size(n):
 def facts():
     session = g("SCOPE") == "session"
     pi = g("PI")
-    out = ["lets-code %s: one bash script that launches the pi coding agent%s against a model on your own server, discovers at each launch what the model can do, and guards the session (https://github.com/civitas-cerebrum/lets-code)." % (version, " (pi %s)" % pi if pi else "")]
+    out = ["lets-code %s is the pi coding agent%s set up for a model on your own server, with what lets-code ships on top of pi: a team of experts and a software factory, subagents, workflows, working modes, guards and hooks that act on every tool call, a long-term memory, sessions that message each other, and your own customisations of all of these. It also changes how pi itself works (what goes back to the model, compaction, bash, images, tools, the prompt). It is more than a launcher: what runs, what is allowed and what is remembered in a session is lets-code's (https://github.com/civitas-cerebrum/lets-code)." % (version, " (pi %s)" % pi if pi else "")]
     if session:
         real = g("REAL")
         out.append("This session, as decided at launch:")
@@ -25563,6 +25593,8 @@ def facts():
     def line(r):
         key, _, name, what, how = r
         return "- %s%s: %s. %s." % (name, " (%s)" % notes[key] if key in notes else "", what, how[0].upper() + how[1:])
+    out += ships()
+    out.append("Switches:")
     shown = [r for r in rows if r[1] in ("guard", "feature")]
     later = set(g("LATER").split())
     yes, no = [r for r in shown if r[0] in on], [r for r in shown if r[0] not in on and r[0] not in later]
@@ -25577,6 +25609,61 @@ def facts():
     out += ["- %s: %s." % (r[4], r[3]) for r in rows if r[1] == "cli"]
     out.append("In a session /about prints this and /about new what the last update brought. The slash commands, flags and config keys (in %s) that switch a feature are named in its line." % g("CONFIG"))
     return "\n".join(out)
+
+def agent_files():
+    # the agent files on this machine: name, description, whether an expert, its team, lets-code's or the user's own
+    d, found = g("AGENTS"), []
+    try: names = sorted(os.listdir(d))
+    except OSError: return found
+    here = {"darwin": "darwin", "win32": "win32"}.get(sys.platform, "android" if os.environ.get("TERMUX_VERSION") else "linux")
+    for f in names:
+        if not f.endswith(".md"): continue
+        try: text = open(os.path.join(d, f), encoding="utf-8").read(6000)
+        except OSError: continue
+        m = re.match(r"---\n(.*?)\n---", text, re.S)
+        if not m: continue
+        head = dict((k.strip(), v.strip()) for k, v in (l.split(":", 1) for l in m.group(1).splitlines() if re.match(r"[a-z_]+:", l)))
+        if not head.get("name"): continue
+        plat = [x.strip() for x in head.get("platform", "").split(",") if x.strip()]
+        if plat and here not in plat: continue
+        found.append({"name": head["name"], "what": head.get("description", "").rstrip("."), "expert": head.get("expert", "").lower() == "true",
+                      "team": [x.strip() for x in head.get("team", "").split(",") if x.strip()], "own": "Written by lets-code" not in m.group(1),
+                      "routed": head.get("route", "").lower() != "false"})
+    return found
+
+def ships():
+    # what lets-code ships beyond its switches: the experts and agents on this machine, then workflows, hooks and customisation
+    out = ["What lets-code ships:"]
+    files = agent_files()
+    try: enabled = json.load(open(g("STATE"), encoding="utf-8")).get("experts") or {}
+    except Exception: enabled = {}
+    experts = [a for a in files if a["expert"]]
+    members = set(t for a in experts for t in a["team"])
+    # an expert with `route: false` that is on another's team is that team's (ui-tester, pdf-proofer); the others are asked for directly
+    leads = [a for a in experts if a["routed"] or a["name"] not in members]
+    tool_on = "experts" in on
+    if leads:
+        n_on = sum(1 for a in leads if enabled.get(a["name"]))
+        out.append("Experts (%d, %d enabled here; each is a specialist with its own instructions and references that costs one line of context until used%s):" % (len(leads), n_on, "" if tool_on else "; the expert tool is off in this session"))
+        by = dict((a["name"], a) for a in experts)
+        for a in leads:
+            team = [t for t in a["team"] if t in by]
+            out.append("- %s%s: %s%s (%s)." % (a["name"], " (your own)" if a["own"] else "", a["what"], "; its team: " + ", ".join(team) if team else "", "enabled" if enabled.get(a["name"]) else "dormant until enabled with /experts"))
+    else:
+        out.append("Experts: specialists with their own instructions and references behind one expert tool (a tester with its team, reviewers, an acceptance judge, a developer, the software factory, a researcher, a video expert, a fact-checker, a reverse engineer, an expert builder); the files are written at the first launch, /experts lists them.")
+    agents = [a for a in files if not a["expert"]]
+    if agents:
+        out.append("Subagents (%d agent files; the subagent tool is %s): %s." % (len(agents), "on" if "subagents" in on else "off here", "; ".join("%s (%s)" % (a["name"], a["what"][:1].lower() + a["what"][1:]) for a in agents)))
+    mandate = "on in this session" if "mandate" in on else "off here: --mandate or MANDATE=true turns it on; /plan works without it"
+    for group, title in (("mode", "Working modes (policy enforced on every tool call, not a request in the prompt; an allowed call costs no tokens; the mandate is %s):" % mandate),
+                         ("workflow", "Workflows:"), ("hook", "Hooks:"), ("pi", "What lets-code changes in how pi works:"), ("custom", "Customisation:")):
+        out.append(title)
+        out += [line(r) for r in rows if r[1] == group]
+    return out
+
+def line(r, notes={}):
+    key, _, name, what, how = r
+    return "- %s: %s. %s." % (name, what, how if how[:1] in "`/" or how.startswith("lets-code") else how[0].upper() + how[1:])
 
 def news():
     try:

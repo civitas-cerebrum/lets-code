@@ -55,7 +55,7 @@ try {
 		"does lets-code have a sandbox?", "can lets-code support subagents",
 		"how do I use the git guard?", "how do I turn on the git guard", "how can I turn the memory guard off?", "how to enable disposable thinking", "what does /git-guard do?",
 		"what is core memory?", "what's the session tag", "how do I use experts in lets-code", "how do I enable the sandbox in lets-code?", "what is /memories for?",
-		"who are you and what’s lets-code?",
+		"who are you and what’s lets-code?", "is lets-code just a launcher?", "is lets code just a launcher", "so is lets-code only a wrapper around pi?", "does lets-code change how pi works?", "can lets-code run a whole ticket by itself?",
 	]) t(`about: "${p}"`, about(p), true);
 	for (const p of [
 		"what can this function do", "what can you do about the failing test in parser.py?", "what can you do to speed this up", "what can you do with this data frame",
@@ -67,6 +67,7 @@ try {
 		"fix the banner function in the lets-code script", "what does lets-code's banner function do", "add a test for lets-code's commands", "what does the lets-code script do at line 300",
 		"refactor lets-code/tests/run.sh", "lets code this up", "ok lets code it", "what is the git guard test doing", "explain:\n```\nwho are you\n```", "rename `what can you do` in the fixture",
 		"write a function that says who is the owner", "what are the capabilities of this API", "describe the experts table schema", "fix the failing test in parser.py",
+		"is lets-code's banner function tested?", "does the lets-code script handle Windows paths at line 300?", "is lets-code installed here?", "is lets-code up to date?", "is the launcher broken?", "is this just a launcher script?",
 		"what does lets-code.test.mjs check", "tell me about the repo", "explain the code", "what is memory", "what does /usr/bin/env do", "how do I use the mode flag of chmod",
 	]) t(`not about: "${p.replace(/\n/g, " ").slice(0, 70)}"`, about(p), false);
 
@@ -131,9 +132,9 @@ try {
 		t("the table: five fields in every line", table.filter((r) => r.length !== 5).map((r) => r[0]), []);
 		t("the table: every feature module has a line", features.filter((f) => !table.some((r) => r[0] === f)), []);
 		t("the table: no line twice", table.map((r) => r[0]).filter((k, i, a) => a.indexOf(k) !== i), []);
-		t("the table: a known group in every line", table.filter((r) => !["guard", "feature", "cli", "internal"].includes(r[1])).map((r) => r[0]), []);
+		t("the table: a known group in every line", table.filter((r) => !["guard", "feature", "cli", "internal", "workflow", "mode", "hook", "pi", "custom"].includes(r[1])).map((r) => r[0]), []);
 		t("the table: a listed line says what it does and how to use it", table.filter((r) => r[1] !== "internal" && !(r[2] && r[3] && r[4])).map((r) => r[0]), []);
-		t("the table: a line that is no module is a cli line", table.filter((r) => !features.includes(r[0]) && r[1] !== "cli").map((r) => r[0]), []);
+		t("the table: a line that is no module is a cli line", table.filter((r) => !features.includes(r[0]) && !["cli", "workflow", "mode", "hook", "pi", "custom"].includes(r[1])).map((r) => r[0]), []);
 	} else console.log(`skip  the feature table (no ${index} or ${script})`);
 } finally {
 	rmSync(work, { recursive: true, force: true });

@@ -25053,6 +25053,27 @@ base = next((m for m in data if d.get("parent") and m.get("id") == d.get("parent
 print("%s|%s|%s" % (d.get("id", ""), ctx(d) or ctx(base), listed))' "$1" 2>/dev/null
 }
 
+# What a served name stands for, when the server says so and it differs from
+# the name: vLLM gives every entry its "root" (the path or repository it was
+# loaded from) and a LoRA adapter its base as "parent". A box that serves its
+# model under a fixed name (borealis-shim) then still shows which model it is:
+# "inkling-2-mini + inkling-pi" for an adapter, "Qwen3.8-27B" for a base.
+# Prints nothing when there is nothing more to say (a gateway: root = id).
+model_real() {  # model_real <model>  (models JSON on stdin)
+    python3 -c '
+import json, sys
+want = sys.argv[1]
+data = json.load(sys.stdin).get("data") or []
+d = next((m for m in data if m.get("id") == want), None)
+if d:
+    leaf = lambda p: str(p or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    root, parent = leaf(d.get("root")), str(d.get("parent") or "")
+    same = lambda a, b: a.lower() == b.lower() or a.lower() == leaf(b).lower()
+    parts = [x for x in (parent, root) if x and not same(x, want)]
+    if len(parts) == 2 and same(parts[1], parts[0]): parts = parts[:1]
+    print(" + ".join(parts))' "$1" 2>/dev/null
+}
+
 # ------------------------------------------------------------------ claude
 # The Claude backend's models and facts (see pi_write_claude_extension).
 # Haiku 5.5, Sonnet 5.5, Opus 5.5 and Fable 5.1 all run with a 1M-token
@@ -25886,6 +25907,8 @@ if [ "${MODEL_SOURCE}" = pinned ] && [ "${DISCOVERED##*|}" = 0 ]; then
     log "warning: ${BASE_URL} does not list ${MODEL} in /v1/models — requests to it will likely fail (check the id, or run without a pinned model to use what the server serves)."
 fi
 [ -n "${MODEL}" ] || { log_error "could not discover a model from ${BASE_URL}/v1/models and no --model given."; exit 1; }
+# the model behind a served name, for the banner (empty when the server does not say)
+MODEL_REAL="$(printf '%s' "${MODELS_JSON}" | model_real "${MODEL}")" || MODEL_REAL=""
 
 CONTEXT="${CONTEXT_OVERRIDE:-${CONTEXT}}"
 [ -n "${CONTEXT}" ] || CONTEXT="${DISCOVERED_LEN}"
@@ -26458,7 +26481,7 @@ banner() {
     # a saved preset is named; the built-in claude one is the host already
     local preset=""
     [ -z "${PRESET}" ] || [ ! -f "${PRESET_DIR}/${PRESET}" ] || preset="  (preset ${PRESET})"
-    line1="${MODEL}${auto} @ ${host}${preset}"
+    line1="${MODEL}${auto}${MODEL_REAL:+ (${MODEL_REAL})} @ ${host}${preset}"
     line2="${ctx} context · ${think}${extras}"
     if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
         b=$'\033[1m'; d=$'\033[2m'; r=$'\033[0m'

@@ -1,6 +1,6 @@
 # lets-code
 
-**The [pi](https://pi.dev) coding agent on your own model, with a team of experts, guards and a memory.**
+**lets-code channels the full potential of small self-hosted models into reliable, refined results: the [pi](https://pi.dev) coding agent on your own model, with a team of experts, guards and a memory.**
 
 [![NPM Version](https://img.shields.io/npm/v/@civitas-cerebrum/lets-code?color=rgb(88%2C%20171%2C%2070))](https://www.npmjs.com/package/@civitas-cerebrum/lets-code)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -172,7 +172,6 @@ lets-code is one bash script. It writes pi's `models.json` and `settings.json` u
 
 - **Not a Claude Code clone.** It is pi, on any OpenAI-compatible server and, through a local proxy, on Claude. Claude Code runs on Anthropic's models only. Claude Code has subagents and plugins; it has no pipeline like the software factory.
 - **Not Claude Code's integrations.** No web search and fetch of its own (only the researcher expert has them), no IDE, desktop or browser integrations, no MCP over SSE or WebSocket, no model per agent: one server serves every agent.
-- **Not a way to make a small model a frontier model.** The guards catch what a small model gets wrong: a `reset --hard`, an untested refactor, a bash call that never returns, a fact guessed instead of looked up. No guard makes a 27B model a frontier model on hard tasks.
 - **Not a server.** A local model needs a server set up for tool calling and reasoning.
 - **Not mature.** pi is young and this is version 0.1. The loop guard has been tested on short sessions, not on multi-hour ones. The sandbox is not available on Windows.
 

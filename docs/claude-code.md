@@ -110,5 +110,4 @@ with what lets-code ships on top of it; it is not a Claude Code clone. Where it 
   MCP over SSE and WebSocket, a model per agent (one server serves every
   agent), and the maturity: pi is young and this is version 0.1. A local
   model needs a server set up for tool calling and reasoning (see
-  [server setup](models.md#server-setup-vllm-nginx-private-tls)), and no guard makes
-  a 27B model a frontier model on hard tasks.
+  [server setup](models.md#server-setup-vllm-nginx-private-tls)).

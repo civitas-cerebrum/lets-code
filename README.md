@@ -34,17 +34,32 @@ launch, and adds the guard rails a small local model needs.
 ## Quick start
 
 ```bash
+npx @civitas-cerebrum/lets-code setup   # endpoints, token, optional CA; installs pi if missing, and the lets-code command
+lets-code                               # go
+```
+
+Later, the latest release: `npx @civitas-cerebrum/lets-code@latest update`,
+or `lets-code update`. Both update the `lets-code` command you run, wherever
+it is installed (see [Updating](#updating)).
+
+Only the command, no questions: `npx @civitas-cerebrum/lets-code install`
+copies this release to `~/.local/bin/lets-code` (over the `lets-code` your
+PATH already has, when there is one; `--dir <path>` or `--system` for
+another place), prints the PATH line when the directory is not on PATH, and
+edits no shell profile. Then `lets-code setup`. A bare
+`npx @civitas-cerebrum/lets-code` launches without installing anything.
+
+Without npm, the script is one file:
+
+```bash
 mkdir -p ~/.local/bin
 curl -fsSL https://raw.githubusercontent.com/civitas-cerebrum/lets-code/main/lets-code -o ~/.local/bin/lets-code
 chmod +x ~/.local/bin/lets-code
-lets-code setup     # endpoints, token, optional CA; installs pi if missing
-lets-code           # go
+lets-code setup
 ```
 
-Or from npm: `npx @civitas-cerebrum/lets-code setup` runs the same
-onboarding and installs the `lets-code` command for you. No server, but a
-Claude subscription? `lets-code --claude` needs no setup at all (see
-[Claude](#claude-claude-code-subscription)).
+No server, but a Claude subscription? `lets-code --claude` needs no setup at
+all (see [Claude](#claude-claude-code-subscription)).
 
 `setup` keeps to the essentials. `setup full` also turns on the optional
 features below (modes, sandbox, MCP import, the full footer); `setup
@@ -69,6 +84,14 @@ winget install Git.Git OpenJS.NodeJS.LTS Python.Python.3.13
 npm install -g --allow-scripts=@civitas-cerebrum/lets-code @civitas-cerebrum/lets-code
 lets-code setup
 ```
+
+On Windows the command is always npm's (its `.cmd` and `.ps1` shims are what
+cmd and PowerShell run), so `install`, `setup` and an update from npx run
+that `npm install -g` for the version at hand instead of copying a script.
+From Git Bash, `npx @civitas-cerebrum/lets-code setup` and
+`npx @civitas-cerebrum/lets-code@latest update` work as on Linux and macOS;
+from cmd or PowerShell use the two lines above and `lets-code update`, since
+npx's own shim there runs whatever `bash` is on PATH.
 
 `--allow-scripts` lets the package's postinstall point npm's `lets-code.cmd`
 and `lets-code.ps1` at a small launcher that finds Git Bash (pi's
@@ -179,7 +202,8 @@ lets-code -p "fix the failing test"   # one-shot; unknown args go to pi
 lets-code --model other-id        # pin something for one launch
 lets-code --openrouter            # a saved preset (see Presets below)
 lets-code --claude                # Claude through Claude Code (see Claude below)
-lets-code update                  # latest release from npm (--snapshot: latest main)
+lets-code update                  # latest release from npm (--snapshot: latest main); or: npx @civitas-cerebrum/lets-code@latest update
+lets-code install                 # this lets-code as the command, no onboarding (what npx @civitas-cerebrum/lets-code install runs)
 lets-code about                   # what lets-code is and what a launch turns on (--new: what the last update brought)
 lets-code --thinking-level low    # quieter model
 lets-code --git-guard             # the git guard for one launch (off by default; /git-guard in a session)
@@ -382,17 +406,34 @@ as Claude's thinking summaries.
 <summary><b>Updating</b></summary>
 
 ```bash
-lets-code update             # the latest release published to npm
+npx @civitas-cerebrum/lets-code@latest update   # the latest release, from npm
+lets-code update             # the same, from the installed command
 lets-code update --snapshot  # the latest commit on main
 lets-code --version          # what you have: a release, main-<commit>, or dev
 ```
 
-An npm install is updated with `npm install -g`. A copied script (what
-setup installs into `~/.local/bin` or `/usr/local/bin`) is replaced in place:
-the release tarball is checked against the registry's sha512, a snapshot is
-pinned to the commit it was read at, and the download must parse as bash
-before it replaces the old file. A git checkout is left to `git pull`.
-Extensions and themes are rewritten on the next launch.
+`lets-code update`: an npm install is updated with `npm install -g`. A
+copied script (what setup and `install` put into `~/.local/bin` or
+`/usr/local/bin`) is replaced in place: the release tarball is checked
+against the registry's sha512, a snapshot is pinned to the commit it was
+read at, and the download must parse as bash before it replaces the old
+file. A git checkout is left to `git pull`. Extensions and themes are
+rewritten on the next launch.
+
+`npx ...@latest update` runs the new release from npx's cache, and that
+release updates the command you have, not npx's copy:
+
+| the `lets-code` on your PATH | what happens |
+| --- | --- |
+| a copied script | replaced where it is by the release npx fetched (npm checked the download; no second one is made) |
+| an npm global install | `npm install -g @civitas-cerebrum/lets-code@<that version>` |
+| a git checkout | refused: `git pull` |
+| none | installed, as `npx @civitas-cerebrum/lets-code install` does |
+| Windows | always `npm install -g` (the `.cmd` and `.ps1` shims are npm's) |
+
+It says `already up to date` when the versions are equal. `install` decides
+by the same table. `npx ... update --snapshot` puts the latest main over the
+installed command.
 
 Each update is recorded with what it changed (see
 [About and what's new](#about-and-whats-new)): `lets-code about --new`.

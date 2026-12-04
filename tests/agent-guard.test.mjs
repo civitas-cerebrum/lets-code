@@ -554,12 +554,18 @@ for (const off of ["0", "off"]) {
 		check("sed -i and the tests in one call: settles", await h.emit("agent_before_settle", {}), undefined);
 	}
 	{
-		// rule 5: three bash edits of source with no test run in between
+		// rule 5 counts edit and write calls only: bash edits (a scratch file, a rewrite the model then checks) do not remind
 		const h = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
-		for (let i = 0; i < 2; i++) { bash(h, `sed -i 's/a${i}/b/' src/calc.py`); await result(h, "bash", "(no output)"); }
-		check("2 bash edits: no test reminder", await turn(h), undefined);
-		bash(h, "cat > src/util.py <<'EOF'\nx = 1\nEOF"); await result(h, "bash", "(no output)");
-		check("3 bash edits without a test run: test reminder", /Run your tests now/.test((await turn(h))?.entries?.[0]?.content ?? ""), true);
+		for (let i = 0; i < 3; i++) { bash(h, `sed -i 's/a${i}/b/' src/calc.py`); await result(h, "bash", "(no output)"); }
+		bash(h, "cat > scratch.mjs <<'EOF'\nx = 1\nEOF"); await result(h, "bash", "(no output)");
+		check("4 bash edits without a test run: no test reminder", await turn(h), undefined);
+		// rule 6: a rewrite by script and a run after it in the same command is a run (cards/b2 ts-word-tiles)
+		const r = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		bash(r, "python3 - <<'EOF'\nsrc = open('tiles.ts').read()\nopen('tiles.ts','w').write(src.replace('export ', ''))\nEOF\nnode tiles.ts && node ledger.mjs oracle check o.json"); await result(r, "bash", "Nan 32");
+		check("script rewrite then a run in one command: settles", await r.emit("agent_before_settle", {}), undefined);
+		const r2 = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
+		bash(r2, "python3 - <<'EOF'\nsrc = open('tiles.ts').read()\nopen('tiles.ts','w').write(src.replace('export ', ''))\nEOF"); await result(r2, "bash", "(no output)");
+		check("script rewrite alone: still asked for a run", /no code has been executed/.test((await r2.emit("agent_before_settle", {}))?.entries?.[0]?.content ?? JSON.stringify(await r2.emit("agent_before_settle", {}) ?? "")), true);
 		const g = await load({ LETS_CODE_AGENT_GUARD_ON: "1" });
 		for (let i = 0; i < 4; i++) { bash(g, `python3 run.py --seed ${i} > out${i}.log 2>&1`); await result(g, "bash", "(no output)"); }
 		check("runs that redirect their output: no test reminder", await turn(g), undefined);

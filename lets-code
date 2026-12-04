@@ -6189,14 +6189,19 @@ pi_write_agentguard_extension() {
 //      printed by a test run or by a command that exited non-zero: the word
 //      FAIL in the output of a command that succeeded (a grep hit, a log read)
 //      is not one.
-//      Rules 5 and 6 count edits made through bash too (a redirect, a heredoc
+//      Rule 6 counts edits made through bash too (a redirect, a heredoc
 //      into a file, sed -i, tee, mv, cp, a script that opens a file for
 //      writing), to a path that is not a test, a document, a temp file or a
 //      command's output (.log, .json and the like, or no extension):
 //      Inkling changes files almost only that way (26 write and 17 edit calls
-//      against 5,987 bash calls), so these rules saw next to none of its edits.
-//      A script that rewrites a source file is an edit, not a run of the code;
-//      a shell write followed by a run in the same call counts as run.
+//      against 5,987 bash calls), so the rule saw next to none of its edits.
+//      A script that rewrites a source file is an edit, not a run of the code,
+//      unless the same command runs something after it; a shell write followed
+//      by a run in the same call counts as run.
+//      Rule 5 counts edit and write calls only: counted through bash it reminded
+//      25 of 58 one-function sessions that had run a check after every change
+//      (a scratch file cannot be told from source, nor the model's own check
+//      from a test run).
 //   7. only runs of the tests count (a test runner, or a file named like a test):
 //      failure counts printed by the model's own probe or fuzz scripts are neither
 //      a passing nor a failing test run; in wave 13 a fuzzer's "fails: 16" was read
@@ -6462,6 +6467,14 @@ export function bashWrites(command: string): { paths: string[]; inner: string[] 
 	return { paths, inner: [...new Set(inner)] };
 }
 
+const RUNNER_RE = /^((python[\d.]*|py|pytest|node|npm|npx|pnpm|yarn|bun|deno|go|cargo|make|ruby|rspec|java|mvn|gradle|dotnet|php|perl|bash|sh|pwsh)(\.exe)?|\.[\/\\].+)$/;
+/** True when a command runs something after its first script interpreter call (the rewrite): that later run saw the edit. */
+export function runsAfterScript(command: string): boolean {
+	const { segs } = shellSegments(command);
+	const first = segs.findIndex((g) => SCRIPT_RE.test(g.words[0] ?? ""));
+	return first >= 0 && segs.slice(first + 1).some((g) => RUNNER_RE.test(g.words[0] ?? ""));
+}
+
 const TMP_DIRS = [...new Set(["/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders", tmpdir(), process.env.TMPDIR ?? ""].map((p) => p.replace(/[\\/]+$/, "")).filter(Boolean))];
 /** True for a path in a temp directory: scratch files are not the project's source. */
 export const inTmp = (p: string): boolean => /^\$\{?TMPDIR\b/.test(p) || TMP_DIRS.some((t) => p === t || p.startsWith(t + "/") || p.startsWith(t + "\\"));
@@ -6620,16 +6633,17 @@ export class Detector {
 		const w = name === "bash" ? bashWrites(cmd) : null;
 		// (not what a command writes as its output: `> run.log`, `> result.json`, a file with no extension)
 		const isSource = (p: string) => !inTmp(p) && !TEST_PATH_RE.test(p) && !NONCODE_RE.test(p) && /\.\w+$/.test(p) && !OUTPUT_RE.test(p);
-		// a script that rewrote source ran, but not the code it wrote
-		const scripted = !!w && !testRun && w.inner.some(isSource);
+		// a script that rewrote source ran, but not the code it wrote; a run after it in the same command did
+		// (`python3 - <<EOF ...rewrite... EOF` then `node tiles.ts && <the check>`: told "no code has been executed")
+		const scripted = !!w && !testRun && w.inner.some(isSource) && !runsAfterScript(cmd);
 		this.wrote = !!w;
 		if (w) {
 			this.mutations++;
 			if ([...w.paths, ...w.inner].some((p) => !inTmp(p))) this.lastOkEdit = this.seq;
-			if (w.paths.some(isSource) || w.inner.some(isSource)) {
-				this.editsSinceTest++;
-				this.lastSourceEdit = this.seq;
-			}
+			// rule 6 only. The test reminder (rule 5) counts edit and write calls alone: a scratch file cannot be
+			// told from source, nor the model's own check from a test run, and counting bash edits reminded
+			// 25 of 58 one-function sessions that had run a check after every change (cards/b2, 2026-12-04).
+			if (w.paths.some(isSource) || w.inner.some(isSource)) this.lastSourceEdit = this.seq;
 		}
 		const executed = name === "bash" && (command !== undefined ? EXEC_RE.test(command) : this.pendingExec);
 		if (executed) {

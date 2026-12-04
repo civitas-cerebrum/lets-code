@@ -14,7 +14,7 @@ It also changes how pi itself works: what thinking goes back to the model, how a
 
 ```text
 $ lets-code
-✦ lets-code my-coder (auto) (inkling-2-mini + inkling-pi) @ llm.home.example
+✦ lets-code my-coder (inkling-2-mini + inkling-pi) @ llm.home.example
   346k context · thinking medium · vision · 2 guards · 17 extensions
   let's code.
 ```

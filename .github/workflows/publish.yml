@@ -8,6 +8,13 @@ name: 🚀 Publish Package
 on:
   release:
     types: [published]
+  # a release whose run failed is published again from here: Actions > Publish Package > Run workflow,
+  # with its tag. The workflow is main's, the package is the tag's.
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag to publish (e.g. 0.1.0)"
+        required: true
 
 permissions:
   id-token: write
@@ -20,6 +27,11 @@ jobs:
     steps:
       - name: 🗂️  Checkout repository
         uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: 🏷️  The tag to publish
+        run: echo "TAG=${{ inputs.tag || github.ref_name }}" >> "$GITHUB_ENV"
 
       - name: ⚙️  Set up Node.js
         uses: actions/setup-node@v4
@@ -32,10 +44,12 @@ jobs:
 
       - name: 🔖  Version from the release tag
         run: |
-          npm version --no-git-tag-version "${GITHUB_REF_NAME#v}"
+          # --allow-same-version: a tag equal to package.json's version (0.1.0 for 0.1.0) is no change, and
+          # npm version refuses it otherwise ("Version not changed"), which failed the first release
+          npm version --no-git-tag-version --allow-same-version "${TAG#v}"
           # `lets-code --version` and `lets-code update` read this line
-          sed -i 's/^LETS_CODE_VERSION=.*/LETS_CODE_VERSION="'"${GITHUB_REF_NAME#v}"'"/' lets-code
-          grep -q '^LETS_CODE_VERSION="'"${GITHUB_REF_NAME#v}"'"$' lets-code
+          sed -i 's/^LETS_CODE_VERSION=.*/LETS_CODE_VERSION="'"${TAG#v}"'"/' lets-code
+          grep -q '^LETS_CODE_VERSION="'"${TAG#v}"'"$' lets-code
 
       # No dependencies to install: the package is one bash script.
       # --ignore-scripts skips the package's own postinstall on the runner.

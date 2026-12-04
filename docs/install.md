@@ -29,8 +29,8 @@ chmod +x ~/.local/bin/lets-code
 lets-code setup
 ```
 
-No server, but a Claude subscription? `lets-code --claude` needs no setup at
-all (see [Claude](models.md#claude-claude-code-subscription)).
+No server, but a Claude subscription? With Claude Code installed and signed in
+on the machine, `lets-code --claude` needs no `lets-code setup` and no token (see [Claude](models.md#claude-claude-code-subscription)).
 
 `setup` keeps to the essentials. `setup full` also turns on the optional
 features (modes, sandbox, MCP import, the full footer); `setup

@@ -38,7 +38,7 @@ Then ask it something:
 > take this ticket through the factory: TICKET.md
 ```
 
-No server? `lets-code --claude` runs on Claude through Claude Code and needs no setup. On Windows, install with npm instead of npx; that and the other ways to install are [below](#-install).
+No server? With Claude Code installed and signed in on the machine, `lets-code --claude` runs pi on Claude through it: no `lets-code setup`, no token to paste. On Windows, install with npm instead of npx; that and the other ways to install are [below](#-install).
 
 ## 💬 What you can ask for
 

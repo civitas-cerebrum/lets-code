@@ -38,6 +38,7 @@ lets-code --no-disposable-thinking  # send every turn's thinking back to the mod
 | `--mandate [<mode>]` / `--no-mandate` | Modes on, optionally starting in `plan`, `auto`, `ask`, `orchestration`, `yolo` or a role of yours (`--no-mandate` also turns off `/plan` and the orchestration mode a factory run switches to) |
 | `--orchestration` | Start in orchestration mode (`--mandate orchestration`): the session plans and hands the work to experts, has every delivery reviewed, and changes no file itself (`--orchestrator`, the old name, still works) |
 | `--subagents` / `--no-subagents` | The `subagent` tool (on by default) |
+| `--subagent-timeout <s>` | Seconds each subagent or expert task may run (default 5400; `0` = no limit) |
 | `--experts` / `--no-experts` | The `expert` tool (on by default, needs subagents; see [Experts](experts.md#experts)) |
 | `--core-memory` / `--no-core-memory` | The `memory` tool (on by default; see [Core memory](memory-and-sessions.md#core-memory)) |
 | `--sessions` / `--no-sessions` | The `message` tool and `/sessions` (on by default; see [Sessions and messages](memory-and-sessions.md#sessions-and-messages)) |
@@ -69,6 +70,7 @@ Every key has an environment override, `LETS_CODE_<KEY>`, which wins.
 | `TEMPLATE_EFFORT` | `off` skips the chat-template effort probe, `neutral` maps every level to the least-instruction value (see [server setup](models.md#server-setup-vllm-nginx-private-tls)). |
 | `MANDATE`, `MODE` | `true` turns modes on; `MODE` is the start mode (empty = `auto`). |
 | `SUBAGENTS` | On by default; `false` turns the `subagent` tool off. |
+| `SUBAGENT_TIMEOUT` | Seconds each subagent or expert task may run (default 5400, 90 min; `0` = no limit). A call's `timeout` and an agent file's `timeout:` go first; `/subagent-timeout` changes it for one session; a running task is extended with `subagent({action: "extend"})` (see [Subagents](subagents.md)). |
 | `EXPERTS` | On by default (with subagents); `false` turns the `expert` tool off and lists no expert. Each expert is enabled in a session, not here (see [Experts](experts.md#experts)); `TERMUX=true` / `REA=true` from earlier versions are migrated once and then ignored. |
 | `CORE_MEMORY`, `CORE_MEMORY_HEADLINES` | On by default; `false` turns the `memory` tool off. `CORE_MEMORY_HEADLINES` (0..5, default 3) is how many of the newest entries a session starts with in its prompt; a subagent's session starts with none (see [Core memory](memory-and-sessions.md#core-memory)). |
 | `SESSIONS` | On by default; `false` turns the `message` tool and `/sessions` off (see [Sessions and messages](memory-and-sessions.md#sessions-and-messages)). |

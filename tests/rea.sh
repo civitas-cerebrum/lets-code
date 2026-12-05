@@ -68,7 +68,7 @@ t "agent: REA's agent dir"         "$(grep '^agent_dir:' "${af}")" "agent_dir: r
 t "agent: REA's prompt"            "$([ -f "${PI_AGENT_DIR}/$(sed -n 's/^append_prompt: //p' "${af}")" ] && echo yes)" yes
 t "agent: REA's skill exists"      "$([ -d "${PI_AGENT_DIR}/$(sed -n 's/^skills: //p' "${af}")" ] && echo yes)" yes
 t "agent: requires the runtime"    "$([ -e "${PI_AGENT_DIR}/$(sed -n 's/^requires: //p' "${af}")" ] && echo yes)" yes
-t "agent: timeout 3600"            "$(grep '^timeout:' "${af}")" "timeout: 3600"
+t "agent: no timeout of its own"   "$(grep '^timeout:' "${af}")" ""
 t "agent: an expert"               "$(sed -n 's/^expert: //p' "${af}")" true
 t "agent: no launch gate"          "$(grep -c '^requires_env:' "${af}")" 0
 t "agent: its setup script"        "$([ -x "${PI_AGENT_DIR}/$(sed -n 's/^setup: //p' "${af}")" ] && echo yes)" yes

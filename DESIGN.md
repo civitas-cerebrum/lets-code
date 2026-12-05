@@ -756,6 +756,18 @@ after and the other experts' 3 of 3 kept. Adding "account or email
 address" to the rule got 7/7, but pulled the dotfiles near-miss to the
 expert and lost a neighbour, so that wording was not kept.
 
+*What comes back runs:* a caller that gets code back from an expert
+should not be the first to find it does not compile. The rule in the task
+asks for the run; a rule alone is advice a small model may skip, so the
+check that follows is mechanical: the run's own tool events, the last
+successful write or edit of a runnable file (not docs, data or images)
+with no bash call after it. That gets one more turn in the same child (the
+process is kept for it, the turn is not reported to the main session as
+the user's), its answer replacing the first. Any command counts, a failed
+one too: the expert saw the failure, and judging which command proves
+which file is the guessing a simple rule avoids. One turn at most, in the
+time the task has left. `LETS_CODE_HANDBACK_CHECK=0` turns it off.
+
 *Dormant until the user says yes:* an expert can install things (REA: npm,
 160 MB) and run commands on a device, so only the user enables it, through
 `ctx.ui.confirm` the first time a run needs it (or the model proposes

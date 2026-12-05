@@ -36,7 +36,7 @@ t "an expert"                    "$(sed -n 's/^expert: //p' "${af}")" true
 t "read and run, no edit"        "$(sed -n 's/^tools: //p' "${af}")" "read, bash, grep, find, ls"
 t "the reviewer role"            "$(sed -n 's/^role: //p' "${af}")" reviewer
 t "everywhere, no setup"         "$(grep -cE '^(platform|agent_dir|append_prompt|requires|setup):' "${af}" || true)" 0
-t "timeout 3600"                 "$(sed -n 's/^timeout: //p' "${af}")" 3600
+t "no timeout of its own (the set limit)" "$(sed -n 's/^timeout: //p' "${af}")" ""
 t "use_for fits the line"        "$([ "$(sed -n 's/^use_for: //p' "${af}" | wc -c)" -le 101 ] && echo yes)" yes
 t "brief template"               "$(sed -n '/^brief:$/,/^---$/s/^  - \([a-z_]*\).*/\1/p' "${af}" | tr '\n' ' ')" "video task claims question outputs options pdf job "
 t "one required field"           "$(grep -c '^  - [a-z_]* (required):' "${af}")" 1

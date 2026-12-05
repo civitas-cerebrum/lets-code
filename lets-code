@@ -109,6 +109,8 @@
 #   lets-code --no-mandate       launch without the mandate (modes) extension,
 #                                and without orchestration or /plan
 #   lets-code --subagents | --no-subagents   the subagent tool on/off (default on)
+#   lets-code --subagent-timeout <s>   how long each subagent or expert task may
+#                                run (default 5400 = 90 min, 0 = no limit; /subagent-timeout in a session)
 #   lets-code --experts | --no-experts   the expert tool on/off (default on, needs subagents);
 #                                each expert is enabled in a session (/experts)
 #   lets-code --claude-code | --no-claude-code   Claude Code adapter with your
@@ -234,9 +236,9 @@
 #                LETS_CODE_GIT_CHECKPOINTS (1|0),
 #                LETS_CODE_MANDATE (true|false), LETS_CODE_MODE, LETS_CODE_SUBAGENTS,
 #                LETS_CODE_SANDBOX (true|false), LETS_CODE_SUBAGENT_CONCURRENCY (2),
-#                LETS_CODE_SUBAGENT_TIMEOUT (s per subagent task, default 1800)
+#                LETS_CODE_SUBAGENT_TIMEOUT (s per subagent or expert task, default 5400, 0 = no limit)
 #                LETS_CODE_CLAUDE_CODE (auto|all|false)
-#                LETS_CODE_EXPERTS (true|false)
+#                LETS_CODE_EXPERTS (true|false), LETS_CODE_HANDBACK_CHECK (0: an expert's output is not checked to run before it hands back)
 #                LETS_CODE_CORE_MEMORY (true|false), LETS_CODE_CORE_MEMORY_HEADLINES (0..5, default 3)
 #                LETS_CODE_SESSIONS (true|false), LETS_CODE_SESSIONS_DIR (the registry and inboxes),
 #                LETS_CODE_SESSIONS_AUTOTURN (1: an idle session starts a turn on a message)
@@ -3937,11 +3939,16 @@ pi_write_sessions_extension() {
 //
 // The message tool sends: to is a pid, a pi session id (or its first 6+
 // characters), a session tag, a name (the session's /name, or a subagent's
-// agent name), "parent", "children" or "repo" (every other session whose
-// git repository is this one's, worktrees included). It waits up to `wait`
-// seconds for the acks and reports each recipient: delivered, queued (not
-// seen yet; it is shown when that session next polls) or undeliverable.
-// action list and /sessions list the live sessions. The shell side is
+// agent name), "parent", "children", "siblings" (the other subagents of
+// this one's parent: the runs of one parallel call) or "repo" (every other
+// session whose git repository is this one's, worktrees included). It waits
+// up to `wait` seconds for the acks and reports each recipient: delivered,
+// queued (not seen yet; it is shown when that session next polls) or
+// undeliverable. action wait waits for the next message to this session (up
+// to WAIT_FOR_MAX s): parallel runs integrating each other's parts wait for
+// a sibling's word instead of guessing; with to, it ends early once nobody
+// `to` names is running (no one is left to answer), and a wait that times
+// out names who still runs. action list and /sessions list the live sessions. The shell side is
 // `lets-code sessions` and `lets-code message <to> -- <text>`.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { execFileSync } from "node:child_process";
@@ -3957,6 +3964,8 @@ export const CUSTOM_TYPE = "lets-code-message";
 export const POLL_MS = Math.max(50, Number(process.env.LETS_CODE_SESSIONS_POLL_MS ?? "") || 1000);
 export const WAIT_DEFAULT = 10;
 export const WAIT_MAX = 60;
+export const WAIT_FOR_DEFAULT = 120;          // action wait: seconds for the next message
+export const WAIT_FOR_MAX = 600;
 export const TEXT_MAX = 8000;                 // characters of a message's text
 export const FILE_MAX = TEXT_MAX * 4 + 4096;  // bytes of a message file read at all
 export const STALE_MS = 10 * 60_000;          // an ack nobody collected, a tmp file left behind
@@ -4064,11 +4073,12 @@ export function listText(all: Entry[], me: number): string {
 };
 
 // who `to` names among the live sessions, never the sender itself
-export const KEYWORDS = ["parent", "children", "repo"];
+export const KEYWORDS = ["parent", "children", "siblings", "repo"];
 export function resolveTo(to: string, me: Partial<Entry> & { pid: number }, all: Entry[]): Entry[] {
 	const t = to.trim(), others = all.filter((e) => e.pid !== me.pid);
 	if (t === "parent") return me.parentPid ? others.filter((e) => e.pid === me.parentPid) : [];
 	if (t === "children") return others.filter((e) => e.parentPid === me.pid);
+	if (t === "siblings") return me.parentPid ? others.filter((e) => e.parentPid === me.parentPid) : [];
 	if (t === "repo") { const k = me.repoKey || me.repoRoot; return k ? others.filter((e) => lcwSamePath(e.repoKey || e.repoRoot || "", k)) : []; }
 	if (/^\d+$/.test(t)) return others.filter((e) => e.pid === Number(t));
 	const exact = others.filter((e) => e.piSessionId === t || (!!e.tag && e.tag === t));
@@ -4313,6 +4323,7 @@ export async function sendTo(to: string, text: string, me: Entry, waitS: number,
 		const why = to === "parent" ? (me.parentPid ? `the parent session (pid ${me.parentPid}) is not running` : "this session is not a subagent")
 			: to === "repo" ? "no other session in this repository"
 			: to === "children" ? "this session has no running subagents"
+			: to === "siblings" ? (me.parentPid ? "no other subagent of this session's parent is running" : "this session is not a subagent")
 			: forClaude ? "no Claude Code session matches (action list shows them)" : "no live lets-code or Claude Code session matches (action list shows them)";
 		return { text: `undeliverable: ${to}: ${why}${KEYWORDS.includes(to) ? "" : ". Do not reach it another way (its terminal, its files): tell the user."}`, undeliverable: true };
 	}
@@ -4364,22 +4375,39 @@ export function typesIntoTerminal(toolName: string, input: any): string | undefi
 	return undefined;
 };
 
+// action wait: until the poll shows a message (a busy session takes it as a
+// steer, so it follows the tool's result), nobody `to` names runs, the time
+// is up or the call is stopped
+export async function waitFor(st: { arrived?: number }, tick: () => void, me: () => Entry, to: string, waitS: number, signal?: AbortSignal): Promise<string> {
+	const start = st.arrived ?? 0, end = Date.now() + waitS * 1000;
+	const running = () => (to ? resolveTo(to, me(), liveSessions()) : []);
+	const who = (es: Entry[]) => es.map((e) => `${label(e)} (pid ${e.pid}, ${e.busy ? "busy" : "idle"})`).join(", ");
+	for (;;) {
+		tick();
+		if ((st.arrived ?? 0) > start) return "A message arrived; it follows.";
+		if (signal?.aborted) return "Stopped before a message arrived.";
+		if (to && !running().length) return `No message, and nobody "${to}" names is running now: no one is left to answer, so go on without it.`;
+		if (Date.now() >= end) { const r = running(); return `No message in ${waitS}s.${r.length ? ` Still running: ${who(r)}.` : ""}`; }
+		await new Promise((r) => setTimeout(r, Math.min(POLL_MS, 250)));
+	}
+}
+
 // ------------------------------------------------------------------ the tool
-export const TOOL_DESCRIPTION = "Reach another session on this machine, lets-code's or Claude Code's, in any folder. list: every live one. send (default): to = pid, session id, name, \"parent\", \"children\", \"repo\" or \"claude:<pid|name|repo>\"; waits up to wait s (default 10, max 60): delivered, queued or undeliverable; replies arrive as messages. inspect: to = one session; its state and last n messages (default 8).";
-export const TOOL_SNIPPET = "message: list, inspect or message other sessions on this machine, lets-code's and Claude Code's (list | inspect + to | to + text)";
+export const TOOL_DESCRIPTION = "Reach another session on this machine, lets-code's or Claude Code's. list: every live one. send (default): to = pid, session id, name, \"parent\", \"children\", \"siblings\", \"repo\" or \"claude:<pid|name|repo>\"; waits up to wait s (max 60): delivered, queued or undeliverable; replies arrive as messages. wait: for the next message, up to wait s (default 120, max 600); with to, ends once none of them runs. inspect: to = one session, its last n messages.";
+export const TOOL_SNIPPET = "message: list, inspect, wait for or message other sessions on this machine (list | inspect + to | wait | to + text). Sessions working in parallel on one repo or feature: say what you change before others rely on it, and wait for their word before integrating their part";
 export const PARAMS = Type.Object({
-	action: Type.Optional(Type.String({ description: "send (default) | list | inspect" })),
+	action: Type.Optional(Type.String({ description: "send (default) | list | inspect | wait" })),
 	n: Type.Optional(Type.Number({ description: "inspect: how many latest messages, default 8, max 30" })),
 	to: Type.Optional(Type.String()),
 	text: Type.Optional(Type.String()),
-	wait: Type.Optional(Type.Number({ description: "seconds, default 10, max 60" })),
+	wait: Type.Optional(Type.Number({ description: "seconds; send: default 10, max 60; wait: default 120, max 600" })),
 });
 const result = (t: string, isError = false) => ({ content: [{ type: "text" as const, text: t }], isError });
 
 // per process (a session switch loads this module again): the poll timer,
 // the entry, the ids shown, the exit hook
 const G = Symbol.for("lets-code.sessions");
-interface State { timer?: ReturnType<typeof setInterval>; entry?: Entry; held?: boolean; exitHooked?: boolean; owned?: boolean; warned?: boolean; seen: Set<string>; causeHops: number | null };
+interface State { timer?: ReturnType<typeof setInterval>; entry?: Entry; held?: boolean; exitHooked?: boolean; owned?: boolean; warned?: boolean; seen: Set<string>; causeHops: number | null; arrived?: number };
 const stateOf = (pid: number): State => { const g = ((globalThis as any)[G] ??= {}); return (g[pid] ??= { seen: new Set<string>(), causeHops: null }); };
 
 export function attach(pi: ExtensionAPI, o: { pid?: number; ppid?: number; depth?: number; env?: Record<string, string | undefined> } = {}) {
@@ -4425,6 +4453,7 @@ export function attach(pi: ExtensionAPI, o: { pid?: number; ppid?: number; depth
 			drain(pi, pid, { busy: b, child: childLike, autoTurn, seen: st.seen, ownChild: own, onShow: (m, triggered) => {
 				// a turn this message starts or continues: what it sends is one hop further
 				if (triggered) st.causeHops = Math.max(st.causeHops ?? 0, hopsOf(m));
+				st.arrived = (st.arrived ?? 0) + 1;
 				notify(m, triggered, b);
 			} });
 		} catch { /* the next poll */ }
@@ -4476,7 +4505,13 @@ export function attach(pi: ExtensionAPI, o: { pid?: number; ppid?: number; depth
 				const k = Number(params?.n), r = inspectText(to, me(), Math.min(30, Math.max(1, Number.isFinite(k) && k > 0 ? Math.round(k) : 8)));
 				return result(r.text, r.isError);
 			}
-			if (action !== "send") return result("action is send, list or inspect.", true);
+			if (action === "wait") {
+				if (!st.entry || st.held) return result("This session takes no messages (a print run, or one shown in another session), so there is nothing to wait for.", true);
+				const w = Number(params?.wait), to = String(params?.to ?? "").trim();
+				const waitS = Math.min(WAIT_FOR_MAX, Math.max(1, params?.wait === undefined || !Number.isFinite(w) ? WAIT_FOR_DEFAULT : w));
+				return result(await waitFor(st, tick, me, to, waitS, signal));
+			}
+			if (action !== "send") return result("action is send, list, inspect or wait.", true);
 			const to = String(params?.to ?? "").trim(), text = String(params?.text ?? "").trim();
 			if (!to || !text) return result("Give to and text (action list shows the sessions).", true);
 			if (text.length > TEXT_MAX) return result(`text is over ${TEXT_MAX} characters; write it to a file and send its path.`, true);
@@ -8152,8 +8187,9 @@ pi_write_subagent_extension() {
 //   agent_dir      the child's PI_CODING_AGENT_DIR (own mcp.json, ...)
 //   skills         paths passed as --skill
 //   append_prompt  a file appended with --append-system-prompt
-//   timeout        seconds before a task turn is stopped (default
-//                  LETS_CODE_SUBAGENT_TIMEOUT, 1800; a large value is none)
+//   timeout        seconds before a task turn is stopped (default the
+//                  session's limit: /subagent-timeout, else SUBAGENT_TIMEOUT,
+//                  5400; a call's timeout goes first; extend adds to it)
 //   requires       a path that must exist, else the agent is hidden
 //   requires_env   an environment variable that must be set (not 0), else hidden
 // A missing agent_dir, skill or append_prompt hides the agent too.
@@ -8194,7 +8230,21 @@ const DEPTH = Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") || 0;
 const MAX_DEPTH = Number(process.env.LETS_CODE_SUBAGENT_MAX_DEPTH ?? "1") || 1;
 export const CONCURRENCY = Math.max(1, Number(process.env.LETS_CODE_SUBAGENT_CONCURRENCY ?? "2") || 2);
 // a task turn's budget when the agent file sets no timeout
-export const SUBAGENT_TIMEOUT = Math.max(1, Number(process.env.LETS_CODE_SUBAGENT_TIMEOUT ?? "1800") || 1800);
+// A task's time limit in seconds, 0 = none: a call's timeout, else its agent
+// file's, else the session's /subagent-timeout, else LETS_CODE_SUBAGENT_TIMEOUT
+// (config SUBAGENT_TIMEOUT, --subagent-timeout), else 5400 (90 min).
+export function parseTimeout(v: unknown): number | null {
+	const s = String(v ?? "").trim().toLowerCase();
+	if (!s) return null;
+	if (["0", "off", "none", "no", "false"].includes(s)) return 0;
+	const n = Number(s);
+	return Number.isInteger(n) && n >= 1 && n <= 24 * 3600 ? n : null;
+}
+export const SUBAGENT_TIMEOUT = parseTimeout(process.env.LETS_CODE_SUBAGENT_TIMEOUT) ?? 5400;
+const TIMEOUT_KEY = Symbol.for("lets-code.subagent-timeout");   // the session's own, on globalThis: one for the modules that import this one
+export const taskTimeout = (): number => (globalThis as any)[TIMEOUT_KEY] ?? SUBAGENT_TIMEOUT;
+export function setTaskTimeout(s: number | undefined): void { (globalThis as any)[TIMEOUT_KEY] = s; }
+export const timeoutText = (s: number) => (s === 0 ? "none" : s % 3600 === 0 ? `${s / 3600}h` : s % 60 === 0 ? `${s / 60} min` : `${s}s`);
 export const MAX_PARALLEL = 8;
 const OUTPUT_CAP = 50 * 1024;
 const AGENT_DIR = lcwNative(process.env.PI_CODING_AGENT_DIR) || join(lcwHome(), ".pi", "agent");
@@ -8356,7 +8406,7 @@ export type RunEvent = { v: number; at: number } & (
 	| { t: "tool"; id: string; name: string; args: unknown; done: boolean; isError?: boolean; output: string; cut: number; details?: unknown; end?: number }
 	| { t: "note"; text: string; error?: boolean });
 // the parent tool call a run belongs to
-export interface RunMeta { tool?: string; callId?: string; mode?: "single" | "parallel" | "chain"; index?: number; of?: number }
+export interface RunMeta { tool?: string; callId?: string; mode?: "single" | "parallel" | "chain"; index?: number; of?: number; timeout?: number }
 export interface RunRecord {
 	v: 1; id: string; agent: string; kind: "subagent" | "expert"; task: string; cwd: string; session: string;
 	started: number; ended?: number; status: RunStatus; exitCode?: number; turns: number; input: number; output: number; live?: number;
@@ -8364,6 +8414,8 @@ export interface RunRecord {
 	compactions?: number;   // how often its context was compacted
 	parent?: RunMeta; events: RunEvent[]; dropped: number; final?: string; ver: number; seenTask?: boolean;
 	sessionFile?: string;   // the child's own pi session file
+	deadline?: number;      // when its turn is stopped (ms; none: no limit), moved by an extend
+	limit?: number;         // its turn's time limit in seconds, extensions included
 	spawn?: Spawn;          // how its process starts (again): args, environment, folder
 	home?: string;          // the session file of the main session it belongs to
 	stats?: RunStats;       // the child's own session numbers, for the footer while its session is on screen
@@ -8681,6 +8733,9 @@ export const ABORT_WAIT_MS = 5000;
 export interface Spawn { args: string[]; env: Record<string, string>; unset?: string[]; cwd: string }
 interface Turn {
 	r: RunResult; resolve: (r: RunResult) => void; first: boolean;
+	keep?: boolean;    // at its end the child is not put to rest: its caller goes on (the hand-back check)
+	warnTimer?: ReturnType<typeof setTimeout>;   // the note to the dispatcher near the limit
+	quiet?: boolean;   // a turn its caller sent, not the user: no report to the main session
 	stopped: boolean; aborting: boolean; stopReason?: string; error?: string;
 	onProgress?: (line: string) => void; timer?: ReturnType<typeof setTimeout>; killTimer?: ReturnType<typeof setTimeout>; cleanup?: () => void;
 }
@@ -8789,7 +8844,7 @@ export class Child {
 		if (ev?.type === "agent_settled" && (registry() as any).ui) { this.refreshedAt = now; void refreshStats(this); }
 	}
 	// one turn: the task (first) or the user's next prompt; resolves when it settles
-	prompt(text: string, o: { first?: boolean; signal?: AbortSignal; timeout?: number; onProgress?: (line: string) => void; images?: unknown[] } = {}): Promise<RunResult> {
+	prompt(text: string, o: { first?: boolean; keep?: boolean; quiet?: boolean; signal?: AbortSignal; timeout?: number; onProgress?: (line: string) => void; images?: unknown[] } = {}): Promise<RunResult> {
 		const rec = this.rec, reg = registry();
 		if (this.idle) { clearTimeout(this.idle); this.idle = undefined; }
 		const r: RunResult = { agent: rec.agent, task: text, text: "", exitCode: 0, stderr: "", turns: 0, input: 0, output: 0 };
@@ -8799,13 +8854,13 @@ export class Child {
 			saveRun(rec, true); notifyRuns(rec);
 		}
 		return new Promise((resolve) => {
-			const t: Turn = { r, resolve, first: !!o.first, stopped: false, aborting: false, onProgress: o.onProgress };
+			const t: Turn = { r, resolve, first: !!o.first, keep: o.keep, quiet: o.quiet, stopped: false, aborting: false, onProgress: o.onProgress };
 			this.turn = t;
 			// the stop of the picker, /subagents stop and Esc in its session: this child only
 			reg.stops.set(rec.id, () => this.abort(true));
 			if (!this.start()) { r.exitCode = 1; r.stderr = this.stderr || "pi did not start"; this.endTurn(); return; }
 			this.hold(true);
-			if (o.timeout) t.timer = setTimeout(() => { r.timedOut = o.timeout; this.abort(); }, o.timeout * 1000);
+			if (o.timeout) { rec.limit = o.timeout; this.arm(t, Date.now() + o.timeout * 1000); } else { rec.limit = undefined; rec.deadline = undefined; }
 			if (o.signal) {
 				const onAbort = () => this.abort();
 				if (o.signal.aborted) onAbort(); else { o.signal.addEventListener("abort", onAbort, { once: true }); t.cleanup = () => o.signal!.removeEventListener("abort", onAbort); }
@@ -8834,6 +8889,25 @@ export class Child {
 		this.queued = []; notifyRuns(this.rec);
 		return texts.length ? texts : [];
 	}
+	// the turn's timers for a deadline: the stop at it, and a note to the
+	// dispatcher NEAR_LIMIT before it (limits of 5 min and more)
+	arm(t: Turn, deadline: number): void {
+		const rec = this.rec;
+		if (t.timer) clearTimeout(t.timer); if (t.warnTimer) clearTimeout(t.warnTimer);
+		rec.deadline = deadline;
+		t.timer = setTimeout(() => { t.r.timedOut = rec.limit; this.abort(); }, Math.max(0, deadline - Date.now()));
+		const warnIn = deadline - Date.now() - Math.min(NEAR_LIMIT_MS, ((rec.limit ?? 0) * 1000) / 5);
+		if ((rec.limit ?? 0) >= 300 && warnIn > 0) { t.warnTimer = setTimeout(() => { if (this.turn === t) warnNearLimit(rec); }, warnIn); (t.warnTimer as any).unref?.(); }
+		saveRun(rec, true); notifyRuns(rec);
+	}
+	// more time for the running turn: seconds added to its deadline; false: nothing to extend
+	extend(seconds: number): boolean {
+		const t = this.turn, rec = this.rec;
+		if (!t || !rec.deadline || t.aborting) return false;
+		rec.limit = (rec.limit ?? 0) + seconds;
+		this.arm(t, rec.deadline + seconds * 1000);
+		return true;
+	}
 	// stop the turn (the process stays); one that does not settle in time goes with its process
 	abort(stopped = false): void {
 		const t = this.turn; if (!t) return;
@@ -8847,7 +8921,7 @@ export class Child {
 	endTurn(): void {
 		const t = this.turn; if (!t) return;
 		this.turn = undefined;
-		if (t.timer) clearTimeout(t.timer); if (t.killTimer) clearTimeout(t.killTimer); t.cleanup?.();
+		if (t.timer) clearTimeout(t.timer); if (t.warnTimer) clearTimeout(t.warnTimer); if (t.killTimer) clearTimeout(t.killTimer); t.cleanup?.();
 		const r = t.r, rec = this.rec;
 		registry().stops.delete(rec.id);
 		this.queued = [];
@@ -8857,8 +8931,11 @@ export class Child {
 		if (t.stopped && !r.timedOut) r.stopped = true;
 		finishRun(rec, r, !r.timedOut && (t.stopped || t.aborting || t.stopReason === "aborted")); saveRun(rec, true); pruneRuns(rec.session); notifyRuns(rec);
 		t.resolve(r);
-		if (!t.first) reportContinuation(rec, r);
-		if (!this.alive) return;
+		if (!t.first && !t.quiet) reportContinuation(rec, r);
+		if (!t.keep) this.rest();
+	}
+	rest(): void {
+		if (!this.alive || this.turn) return;
 		// at rest: without a UI no one can go on with it; else it waits IDLE_MS
 		if (!(registry() as any).ui) { this.kill(); return; }
 		this.hold(false);
@@ -9026,6 +9103,40 @@ async function childDialog(c: Child, ev: any): Promise<void> {
 // also the runner of the Claude Code adapter's workflow agents
 // roles that write nothing in the project: what a child started in plan mode may keep
 const PLAN_SAFE = new Set(["readonly", "plan", "reviewer", "researcher"]);
+// Runs of one parallel call (subagent tasks:[...], expert runs:[...]) work
+// side by side, often on parts of one feature. With sessions on, each task
+// names its peers and says how to meet them: through the message tool (to
+// "siblings"), announcing what it changes, waiting for a sibling's word
+// before integrating that sibling's part, saying when its own is done. A
+// child cannot see its siblings' tasks otherwise, and guessing a part that
+// is still being written is the integration bug this avoids.
+const gist = (t: string) => { const x = t.replace(/^Brief for the [\w.-]+ expert\.\s*/, "").replace(/^## .*$/gm, "").replace(/\s+/g, " ").trim(); return x.length > 140 ? `${x.slice(0, 139)}…` : x; };
+export function withPeers(task: string, peers: { agent: string; task: string }[], i: number): string {
+	if (peers.length < 2 || process.env.LETS_CODE_SESSIONS_ON !== "1") return task;
+	const others = peers.filter((_, j) => j !== i).map((p) => `- ${p.agent}: ${gist(p.task)}`);
+	return `${task}\n\n## Working alongside\nYou run in parallel with ${others.length === 1 ? "another agent" : `${others.length} other agents`} of the same call${peers.length > CONCURRENCY ? ` (${CONCURRENCY} run at once: some start later)` : ""}:\n${others.join("\n")}\nWhere your work meets theirs (a file you both change, an interface one defines and another uses, parts to integrate), use the message tool with to "siblings": say what you change and where before others rely on it; before you integrate a sibling's part, wait for its word (action wait, to "siblings") instead of guessing it or editing its files; send a short note when your part is done. Work that meets no one else's needs no message.`;
+}
+
+// The hand-back check. An expert hands back what it made in a state that
+// builds and runs: its task says so, and a run whose last successful write
+// or edit of a file that can run (not docs, data or images) has no command
+// after it gets one more turn to run it, whose answer replaces the first.
+// Any command counts (its result was seen); a review that writes nothing,
+// or a note, gets no turn. LETS_CODE_HANDBACK_CHECK=0: neither.
+export const HANDBACK_RULE = "Before you hand back: if what you produced compiles or runs (code, scripts, tests, a config a tool loads), build or run it yourself and fix what fails, and say in your answer what you ran and its result. What does not run (a review, notes, an answer) needs no run.";
+export const HANDBACK_TURN = (files: string[]) => `Before your answer goes back: you changed ${files.slice(0, 5).join(", ")}${files.length > 5 ? ` and ${files.length - 5} more` : ""} and ran nothing after that. If it compiles or runs, build or run it now (its tests too, if it has them) and fix what fails; if it does not, say so. Then give your whole answer again, with what you ran and the result: it replaces your previous answer.`;
+const NOT_RUNNABLE = /\.(md|markdown|txt|rst|adoc|org|csv|tsv|log|png|jpe?g|gif|svg|webp|pdf|lock)$/i;
+export function unrunWrites(events: RunEvent[]): string[] {
+	const files: string[] = [];
+	for (const e of events) {
+		if (e.t !== "tool") continue;
+		if (e.name === "bash") { files.length = 0; continue; }
+		if ((e.name !== "write" && e.name !== "edit") || e.isError) continue;
+		const a = e.args as any, p = String(a?.path ?? a?.file_path ?? "");
+		if (p && !NOT_RUNNABLE.test(p) && !files.includes(p)) files.push(p);
+	}
+	return files;
+}
 export function runAgent(agent: AgentDef, task: string, cwd: string, signal: AbortSignal | undefined, onProgress?: (line: string) => void, meta?: RunMeta): Promise<RunResult> {
 	const rec = newRun(agent, task, cwd, meta);
 	// the child's own session, next to its transcript: a real pi session file
@@ -9074,8 +9185,16 @@ export function runAgent(agent: AgentDef, task: string, cwd: string, signal: Abo
 	const vs = (registry() as any).view;
 	rec.home = vs && !isChildSession(vs.current) ? vs.current || vs.home || undefined : vs?.home || undefined;
 	addRun(rec); saveRun(rec, true); notifyRuns(rec);
-	return childOf(rec).prompt(`Task: ${task}`, { first: true, signal, timeout: agent.timeout ?? SUBAGENT_TIMEOUT, onProgress })
-		.then((r) => {
+	const c = childOf(rec), timeout = meta?.timeout ?? agent.timeout ?? taskTimeout(), t0 = Date.now();
+	const checked = !!agent.expert && process.env.LETS_CODE_HANDBACK_CHECK !== "0";
+	return c.prompt(`Task: ${task}${checked ? `\n\n${HANDBACK_RULE}` : ""}`, { first: true, keep: checked, signal, timeout, onProgress })
+		.then(async (r) => {
+			const files = checked && r.exitCode === 0 && !r.stopped && !signal?.aborted ? unrunWrites(rec.events) : [];
+			if (files.length) {   // one more turn, in the time it has left (a minute at least; none: none)
+				const left = timeout ? Math.max(60, Math.round(timeout - (Date.now() - t0) / 1000)) : 0;
+				const r2 = await c.prompt(HANDBACK_TURN(files), { quiet: true, signal, timeout: left, onProgress });
+				r = { ...r2, task: r.task, text: r2.text.trim() ? r2.text : r.text, turns: r.turns + r2.turns, input: r.input + r2.input, output: r.output + r2.output };
+			} else if (checked) c.rest();
 			if (r.timedOut) r.lastSteps = lastSteps(rec);
 			r.peak = rec.peak; r.compactions = rec.compactions; r.cut = endedCut(rec);
 			r.window = rec.stats?.contextWindow || rec.stats?.contextUsage?.contextWindow || undefined;
@@ -9322,6 +9441,33 @@ export function backgroundNote(runs: RunRecord[], queued = 0, name?: string): st
 }
 const childPid = (r: RunRecord): number | undefined => r.outside?.pid ?? (registry() as any).children?.get?.(r.id)?.proc?.pid;
 // subagent({action: "status"}): the runs going on, with what each last said and did
+// A run near its limit: a note to whoever dispatched it (the main session, as
+// a follow-up that starts a turn), saying whether it still works, so the
+// dispatcher extends a busy run instead of losing it to the clock, and stops
+// a stuck one. Active: something happened in the last ACTIVE_MS.
+export const NEAR_LIMIT_MS = 10 * 60_000;
+export const ACTIVE_MS = 5 * 60_000;
+export const lastActivity = (r: RunRecord): number => r.events.reduce((m, e: any) => Math.max(m, e.end ?? 0, e.at ?? 0), r.started);
+const mins = (ms: number) => (ms < 90_000 ? `${Math.max(0, Math.round(ms / 1000))}s` : `${Math.round(ms / 60_000)} min`);
+export function nearLimitText(r: RunRecord, now = Date.now()): string {
+	const idle = now - lastActivity(r), left = (r.deadline ?? now) - now;
+	const how = idle < ACTIVE_MS ? `is still working (last activity ${mins(idle)} ago). If it needs more time, extend it` : `has done nothing for ${mins(idle)}: check it (subagent status); if it is stuck, stop it, else extend it`;
+	return `${r.agent} (run ${r.id}) has ${mins(left)} left of its ${timeoutText(r.limit ?? 0)} limit and ${how}: subagent({action: "extend", run: "${r.id}", timeout: <seconds to add>}).`;
+}
+export function warnNearLimit(r: RunRecord): void {
+	const reg = registry() as any, text = nearLimitText(r);
+	if (r.home) { (reg.pending ??= []).push({ home: r.home, text, isError: false }); flushPending(); return; }
+	try { reg.pi?.sendMessage?.({ customType: CUSTOM_TYPE, content: text, display: true }, { triggerTurn: true, deliverAs: "followUp" }); } catch { /* no one to tell */ }
+}
+// extend: a running run (id or agent name, "all") gets seconds more
+export function extendRun(want: string, seconds: unknown): string {
+	const s = parseTimeout(seconds);
+	if (!s) return "Give timeout: the seconds to add (1 to 86400).";
+	const live = registry().runs.filter((r) => r.status === "running" && !r.outside);
+	const pick = want === "all" ? live : [live.find((x) => x.id === want) ?? live.find((x) => x.agent === want)].filter(Boolean) as RunRecord[];
+	if (!pick.length) return want ? `No running run "${want}". Action status lists them.` : "Give run: the run id, agent name or all.";
+	return pick.map((r) => childOf(r).extend(s) ? `${r.agent} (run ${r.id}): ${timeoutText(s)} more, ${mins((r.deadline ?? 0) - Date.now())} left of ${timeoutText(r.limit ?? 0)}.` : `${r.agent} (run ${r.id}): has no limit to extend.`).join("\n");
+}
 export function statusText(runs: RunRecord[], now = Date.now()): string {
 	const live = runs.filter((r) => r.status === "running");
 	const queued = [...bgCalls()].reduce((n, [id, c]) => n + queuedOf(id, c), 0);
@@ -9334,7 +9480,8 @@ export function statusText(runs: RunRecord[], now = Date.now()): string {
 		const text = said ? said.blocks.filter((b: any) => b.type === "text").map((b: any) => b.text).join(" ").replace(/\s+/g, " ").trim() : "";
 		const steps = lastSteps(r);
 		const min = Math.floor((now - r.started) / 60000), sec = Math.floor((now - r.started) / 1000) % 60;
-		return `- ${r.agent} (run ${r.id}${childPid(r) ? `, pid ${childPid(r)}` : ""}${wf ? `, workflow ${wf}` : ""}): running ${min}m${String(sec).padStart(2, "0")}s, ${r.turns} turns. Task: ${r.task.replace(/\s+/g, " ").slice(0, 120)}${text ? `\n  last said: ${text.length > 300 ? `${text.slice(0, 299)}…` : text}` : ""}${steps ? `\n  last steps: ${steps}` : ""}`;
+		const clock = `${r.deadline ? `, ${mins(r.deadline - now)} left of ${timeoutText(r.limit ?? 0)}` : ""}, last activity ${mins(now - lastActivity(r))} ago`;
+		return `- ${r.agent} (run ${r.id}${childPid(r) ? `, pid ${childPid(r)}` : ""}${wf ? `, workflow ${wf}` : ""}): running ${min}m${String(sec).padStart(2, "0")}s${clock}, ${r.turns} turns. Task: ${r.task.replace(/\s+/g, " ").slice(0, 120)}${text ? `\n  last said: ${text.length > 300 ? `${text.slice(0, 299)}…` : text}` : ""}${steps ? `\n  last steps: ${steps}` : ""}`;
 	}).join("\n") + more;
 }
 
@@ -10107,6 +10254,22 @@ export default function (pi: ExtensionAPI) {
 	if (DEPTH === 0 && !process.env.LETS_CODE_OUTSIDE_OF && process.env.LETS_CODE_SESSIONS_ON === "1") watchOutside();
 	if (!ACTIVE || DEPTH >= MAX_DEPTH) return;   // a child at the depth limit gets no tool at all (and pays no tokens for it)
 	if (DEPTH > 0 && process.env.LETS_CODE_EXPERT_TEAM) return;   // a child with a team starts its team's experts only (the expert tool)
+	// /subagent-timeout: the limit of each subagent and expert task, for this session
+	if (DEPTH === 0) pi.registerCommand?.("subagent-timeout", {
+		description: "Each subagent or expert task's time limit, this session: /subagent-timeout [<seconds>|30m|2h|off|default]",
+		handler: async (args: string, ctx: any) => {
+			const say = (m: string, type: "info" | "warning" = "info") => (ctx?.hasUI ? ctx.ui.notify(m, type) : console.log(m));
+			const a = String(args ?? "").trim().toLowerCase();
+			const from = () => (globalThis as any)[TIMEOUT_KEY] !== undefined ? "this session" : process.env.LETS_CODE_SUBAGENT_TIMEOUT ? "SUBAGENT_TIMEOUT" : "the default";
+			if (!a) return say(`Subagent task limit: ${timeoutText(taskTimeout())} (${from()}). An agent file's timeout: and a call's timeout go first.`);
+			if (a === "default") { setTaskTimeout(undefined); return say(`Subagent task limit: ${timeoutText(taskTimeout())} (${from()}).`); }
+			const m = /^(\d+)\s*(m|min|h)$/.exec(a);
+			const v = m ? parseTimeout(Number(m[1]) * (m[2] === "h" ? 3600 : 60)) : parseTimeout(a);
+			if (v === null) return say("Usage: /subagent-timeout [<seconds>|30m|2h|off|default] (at most 24h)", "warning");
+			setTaskTimeout(v);
+			say(`Subagent task limit: ${timeoutText(v)} for this session (tasks already running keep theirs).`);
+		},
+	});
 	const Item = Type.Object({ agent: Type.String({ description: "agent name" }), task: Type.String({ description: "task; in a chain, {previous} is the prior step's output" }) });
 	// Always in context, kept small: the snippet puts the tool in pi's
 	// "Available tools" list, the guideline makes the model orchestrate
@@ -10124,15 +10287,17 @@ export default function (pi: ExtensionAPI) {
 		label: "subagent",
 		description: agentsBlurb(known),
 		promptSnippet: `subagent: delegate to agents (${names}); parallel or chained`,
-		promptGuidelines: ["Orchestrate independent parts or heavy reading via subagent (tasks:[...] = parallel); never build your own."],
+		promptGuidelines: ["Orchestrate independent parts or heavy reading via subagent (tasks:[...] = parallel); never build your own.",
+			"While runs go on, check them (action status): active ones near their limit get more time (action extend), stuck ones are stopped."],
 		parameters: Type.Object({
 			agent: Type.Optional(Type.String({ description: "agent name (single)" })),
 			task: Type.Optional(Type.String({ description: "task (single)" })),
 			tasks: Type.Optional(Type.Array(Item, { description: "run in parallel" })),
 			chain: Type.Optional(Type.Array(Item, { description: "run in order" })),
-			action: Type.Optional(Type.String({ description: "run (default) | status | stop" })),
-			run: Type.Optional(Type.String({ description: "stop: the run id, agent name, workflow name, or all" })),
+			action: Type.Optional(Type.String({ description: "run (default) | status | stop | extend" })),
+			run: Type.Optional(Type.String({ description: "stop, extend: the run id, agent name, workflow name (stop), or all" })),
 			wait: Type.Optional(Type.Number({ description: "seconds to wait for the report before it goes on in the background (default 0)" })),
+			timeout: Type.Optional(Type.Number({ description: "run: seconds a task may run, 0 = no limit (default: its agent file's, else the set limit); extend: seconds to add" })),
 		}),
 		async execute(_id, params: any, signal, onUpdate, ctx: ExtensionContext) {
 			const agents = discoverAgents(ctx.cwd, typeof (ctx as any).isProjectTrusted === "function" ? ctx.isProjectTrusted() : !!(ctx as any).isProjectTrusted);
@@ -10167,12 +10332,15 @@ export default function (pi: ExtensionAPI) {
 				registry().stops.get(r.id)?.();
 				return reply(`Stopping ${r.agent} (run ${r.id}); its report arrives as a message.`);
 			}
-			if (action !== "run") return reply("action is run, status or stop.", true);
+			if (action === "extend") { const m = extendRun(String(params.run ?? "").trim(), params.timeout); return reply(m, !/ more, /.test(m)); }
+			if (action !== "run") return reply("action is run, status, stop or extend.", true);
+			const callTimeout = params.timeout === undefined ? undefined : parseTimeout(params.timeout);
+			if (callTimeout === null) return reply("timeout is seconds, 1 to 86400, or 0 for no limit.", true);
 			if (params.tasks?.length) {
 				if (params.tasks.length > MAX_PARALLEL) return { content: [{ type: "text" as const, text: `Too many parallel tasks (${params.tasks.length}); max ${MAX_PARALLEL}.` }], isError: true };
 				for (const t of params.tasks) if (!find(t.agent)) return missing(t.agent);
 				return detach(async (sig) => {
-					const all = await mapLimit(params.tasks, CONCURRENCY, (t: any, i: number) => runAgent(find(t.agent)!, t.task, cwd, sig, progress, { tool: "subagent", callId: _id, mode: "parallel", index: i, of: params.tasks.length }), sig);
+					const all = await mapLimit(params.tasks, CONCURRENCY, (t: any, i: number) => runAgent(find(t.agent)!, withPeers(t.task, params.tasks, i), cwd, sig, progress, { tool: "subagent", callId: _id, mode: "parallel", index: i, of: params.tasks.length, timeout: callTimeout }), sig);
 					const results = all.filter(Boolean), skipped = all.length - results.length;
 					return { text: results.map(render).join("\n\n") + (skipped ? `\n\n(${skipped} queued task${skipped === 1 ? " was" : "s were"} stopped before starting.)` : ""), isError: !results.length || results.every((r) => r.exitCode !== 0) };
 				});
@@ -10182,7 +10350,7 @@ export default function (pi: ExtensionAPI) {
 				return detach(async (sig) => {
 					const results: RunResult[] = []; let previous = "";
 					for (const [i, t] of (params.chain as any[]).entries()) {
-						const r = await runAgent(find(t.agent)!, t.task.replace(/\{previous\}/g, previous), cwd, sig, progress, { tool: "subagent", callId: _id, mode: "chain", index: i, of: params.chain.length });
+						const r = await runAgent(find(t.agent)!, t.task.replace(/\{previous\}/g, previous), cwd, sig, progress, { tool: "subagent", callId: _id, mode: "chain", index: i, of: params.chain.length, timeout: callTimeout });
 						r.step = i + 1; results.push(r); previous = r.text;
 						if (r.exitCode !== 0 || sig.aborted) break;
 					}
@@ -10192,7 +10360,7 @@ export default function (pi: ExtensionAPI) {
 			if (!params.agent || !params.task) return { content: [{ type: "text" as const, text: `Give {agent, task}, {tasks:[...]} or {chain:[...]}. Agents:\n${list}` }], isError: !agents.length };
 			const a = find(params.agent); if (!a) return missing(params.agent);
 			return detach(async (sig) => {
-				const r = await runAgent(a, params.task, cwd, sig, progress, { tool: "subagent", callId: _id, mode: "single" });
+				const r = await runAgent(a, params.task, cwd, sig, progress, { tool: "subagent", callId: _id, mode: "single", timeout: callTimeout });
 				return { text: render(r), isError: r.exitCode !== 0 };
 			});
 		},
@@ -12390,10 +12558,11 @@ export default async function (pi: ExtensionAPI) {
 		description: "Subagents with their own knowledge. list: jobs, states, brief templates. run: {name, brief}, or runs:[..] in parallel; brief fully; the first run of one asks the user (a dialog) to enable it. enable: the dialog alone.",
 		promptSnippet: snippet(known),
 		parameters: Type.Object({
-			action: Type.String({ description: "list | enable | run" }),
+			action: Type.String({ description: "list | enable | run | status | extend (name: run id or expert, timeout: seconds to add)" }),
 			name: Type.Optional(Type.String()),
 			brief: Type.Optional(Brief({ description: "the template's fields" })),
 			runs: Type.Optional(Type.Array(Brief())),   // [{name, brief}], checked below (a nested schema costs ~25 tokens more)
+			timeout: Type.Optional(Type.Number({ description: "run: seconds each may run, 0 = no limit" })),
 		}),
 		// a brief sent as a JSON string is taken as the object
 		prepareArguments: (args: any) => {
@@ -12407,6 +12576,8 @@ export default async function (pi: ExtensionAPI) {
 			const progress = (line: string) => onUpdate?.({ content: [{ type: "text", text: line }] });
 			const action = String(params.action ?? "").trim().toLowerCase();
 			if (action === "list") return text(listText(params.name || undefined), !!params.name && !find(params.name));
+			if (action === "status") return text(sub.statusText(sub.registry().runs));
+			if (action === "extend") { const m = sub.extendRun(String(params.name ?? "").trim(), params.timeout); return text(m, !/ more, /.test(m)); }
 			if (action === "enable") {
 				if (!params.name) return text(`Give the name. ${listText()}`, true);
 				const why = await ensure(params.name, ctx, progress, false, signal);
@@ -12420,6 +12591,8 @@ export default async function (pi: ExtensionAPI) {
 			const runs: { name: string; brief: unknown }[] = Array.isArray(params.runs) && params.runs.length ? params.runs : name ? [{ name, brief: params.brief }] : [];
 			if (runs.some((r) => !r || typeof r.name !== "string")) return text("Each of runs is {name, brief}.", true);
 			if (!runs.length) return text(`Give {name, brief} or runs:[{name, brief}]. ${listText()}`, true);
+			const callTimeout = params.timeout === undefined ? undefined : sub.parseTimeout(params.timeout);
+			if (callTimeout === null) return text("timeout is seconds, 1 to 86400, or 0 for no limit.", true);
 			if (runs.length > sub.MAX_PARALLEL) return text(`Too many parallel runs (${runs.length}); max ${sub.MAX_PARALLEL}.`, true);
 			// the brief first, so the user is not asked for a run that cannot start
 			for (const r of runs) {
@@ -12445,7 +12618,8 @@ export default async function (pi: ExtensionAPI) {
 			const quiet = (line: string) => { if (!job.detached) progress(line); };
 			const out = await sub.detachable(signal, _id, async (sig: AbortSignal, j: { detached: boolean }) => {
 				job = j;
-				const all = await sub.mapLimit(runs, sub.CONCURRENCY, (r: any, i: number) => sub.runAgent(find(r.name)!, renderBrief(find(r.name)!, asBrief(r.brief)!), cwd, sig, quiet, { tool: "expert", callId: _id, mode: runs.length > 1 ? "parallel" : "single", index: i, of: runs.length }), sig);
+				const tasks = runs.map((r: any) => ({ agent: r.name, task: renderBrief(find(r.name)!, asBrief(r.brief)!) }));
+				const all = await sub.mapLimit(runs, sub.CONCURRENCY, (r: any, i: number) => sub.runAgent(find(r.name)!, sub.withPeers(tasks[i].task, tasks, i), cwd, sig, quiet, { tool: "expert", callId: _id, mode: runs.length > 1 ? "parallel" : "single", index: i, of: runs.length, timeout: callTimeout }), sig);
 				const results = all.filter(Boolean), skipped = all.length - results.length;
 				return { text: results.map(sub.render).join("\n\n") + (skipped ? `\n\n(${skipped} queued run${skipped === 1 ? " was" : "s were"} stopped before starting.)` : ""), isError: !results.length || results.every((r: any) => r.exitCode !== 0) };
 			}, sub.backgroundAfter(ctx), runs.length);
@@ -15664,7 +15838,6 @@ description: Reverse engineers binaries, apps, APKs, firmware, websites
 agent_dir: rea/agent
 skills: rea/runtime/node_modules/rea-agents/skills/reverse-engineer-anything
 append_prompt: rea/prompt.md
-timeout: 3600
 requires: rea/runtime/node_modules/rea-agents/package.json
 expert: true
 use_for: reverse engineering: what a compiled binary, app, APK, firmware or minified script does
@@ -16207,7 +16380,6 @@ description: Software testing of any kind with QA discipline; tests by itself or
 tools: read, bash, edit, write, grep, find, ls, expert
 role: tester
 team: ui-tester, api-tester
-timeout: 3600
 expert: true
 use_for: testing and QA of any software: tests, a change verified, bugs, failing tests
 keywords: testing, QA
@@ -16307,7 +16479,6 @@ name: api-tester
 description: Tests HTTP and GraphQL APIs in depth: contract, status codes, auth, validation, idempotency, error shapes
 tools: read, bash, edit, write, grep, find, ls
 role: developer
-timeout: 3600
 expert: true
 route: false
 use_for: testing an HTTP or GraphQL API: contract, auth, validation, errors
@@ -17206,7 +17377,6 @@ name: ui-tester
 description: Browser and mobile UI testing of web apps (and Android/iOS apps where Appium is set up) with achilles' method; the tester's UI specialist
 tools: bash, read, edit, write, grep, find, ls
 append_prompt: ui-tester/prompt.md
-timeout: 3600
 requires: ui-tester/runtime/.installed
 expert: true
 route: false
@@ -17523,7 +17693,6 @@ description: Adversarial check of a piece of work against its acceptance criteri
 tools: read, bash, grep, find, ls
 role: reviewer
 append_prompt: acceptance-judge/prompt.md
-timeout: 1800
 expert: true
 use_for: is it done? a change, PR or branch checked against its ticket's acceptance criteria
 keywords: acceptance criteria
@@ -17701,7 +17870,7 @@ entirely (it is not listed anywhere), so lint before you rely on it.
 | `agent_dir` | the child's own `PI_CODING_AGENT_DIR` (own mcp.json, settings) | a directory under the agent dir |
 | `skills` | paths passed as `--skill` | under the agent dir |
 | `append_prompt` | a file appended to the system prompt | under the agent dir. With an empty body, only this file is the prompt |
-| `timeout` | seconds before the child is stopped | whole number, 1 to 86400; none: no limit. 1800 or 3600 is usual |
+| `timeout` | seconds before the child is stopped | whole number, 1 to 86400; none: the set limit (90 min by default, /subagent-timeout). Set it only for a job that needs more |
 | `requires` | a path that must exist for the expert to be ready | under the agent dir; what setup creates |
 | `requires_env` | an environment variable that must be set | a variable name |
 
@@ -18837,7 +19006,7 @@ function init(name, o) {
 		`tools: ${o.tools ? o.tools.split(/[,\s]+/).filter(Boolean).join(", ") : "read, bash"}`,
 		...(o.thinking ? [`thinking: ${o.thinking}`] : []),
 		...(o.role ? [`role: ${o.role}`] : []),
-		...(o.timeout ? [`timeout: ${o.timeout}`] : ["timeout: 1800"]),
+		...(o.timeout ? [`timeout: ${o.timeout}`] : []),   // none: the set limit (90 min by default)
 		...(needsRuntime ? [`requires: ${name}/runtime/.installed`] : []),
 		"expert: true",
 		`use_for: ${o.useFor ? yaml(o.useFor) : TODO}`,
@@ -19259,7 +19428,6 @@ name: expert-builder
 description: Builds new experts for lets-code, and changes existing ones
 tools: bash, read, edit, write, grep, find, ls
 append_prompt: expert-builder/prompt.md
-timeout: 3600
 expert: true
 use_for: making or fixing an expert: from docs, a runbook or scripts; its knowledge, brief and routing
 keywords: new experts
@@ -19310,7 +19478,6 @@ name: developer
 description: Implements a ticket from its acceptance criteria and an approved plan, with its tests, inside its workspace
 tools: read, bash, edit, write, grep, find, ls
 role: developer
-timeout: 3600
 expert: true
 route: false
 use_for: implementing a ticket or approved plan: code and its tests
@@ -19491,7 +19658,6 @@ name: expert-reviewer
 description: Reviews a diff against its acceptance criteria for bugs, edge cases and failure modes; findings with severity and a verdict
 tools: read, bash, grep, find, ls
 role: reviewer
-timeout: 1800
 expert: true
 use_for: bug review of a diff or PR: what breaks, edge cases, severity
 keywords: bug review
@@ -19655,7 +19821,6 @@ name: design-reviewer
 description: Reviews the design of a diff (patterns, clean code, maintainability), not its correctness; findings with severity and a verdict
 tools: read, bash, grep, find, ls
 role: reviewer
-timeout: 1800
 expert: true
 use_for: clean-code and design review of a change: patterns, maintainability
 keywords: design review, clean code
@@ -21006,7 +21171,6 @@ name: researcher
 description: Researches an open question on the web: plans sub-questions, fetches and scores sources, cross-checks every claim and returns a cited report with confidence and gaps
 tools: read, bash, grep, find, ls
 role: researcher
-timeout: 2700
 requires: researcher/runtime/.installed
 expert: true
 use_for: web research: tools, licences, prices, facts; cited, cross-checked report
@@ -23736,7 +23900,6 @@ name: video
 description: Video work on the session's own models: a screen recording scanned (timeline, captions, findings, verdict), or any video analysed (transcript, summary, chapters, script, answers, a PDF article)
 tools: read, bash, grep, find, ls
 role: reviewer
-timeout: 3600
 expert: true
 use_for: video transcripts and checks
 keywords: video, transcript, recording, pdf
@@ -24121,7 +24284,6 @@ description: Proofs a fact-check report's PDF against its standard and its repor
 tools: read, bash, grep, find, ls
 role: reviewer
 platform: darwin, linux, win32
-timeout: 1200
 expert: true
 route: false
 use_for: proofing a fact-check report's PDF before it is handed in
@@ -25053,6 +25215,11 @@ run_setup() {  # run_setup [full|granular]
             echo "# remembered). On by default (with subagents); EXPERTS=false turns"
             echo "# the tool off."
             echo "EXPERTS=\"true\""
+            echo ""
+            echo "# How long each subagent or expert task may run, in seconds (0 = no"
+            echo "# limit). An agent file's timeout: and a call's timeout go first;"
+            echo "# /subagent-timeout changes it for one session."
+            echo "SUBAGENT_TIMEOUT=\"5400\""
             echo ""
             echo "# Core memory: a long-term memory per project (and a global one) the"
             echo "# agent searches on demand and adds decisions, facts, preferences and"
@@ -26389,6 +26556,7 @@ TEMPLATE_EFFORT="auto"
 MANDATE="false"
 MODE=""
 SUBAGENTS="true"      # on by default; SUBAGENTS=false (config or env) or --no-subagents turns it off
+SUBAGENT_TIMEOUT="5400"   # seconds each subagent or expert task may run, 0 = no limit (--subagent-timeout; /subagent-timeout in a session)
 CLAUDE_CODE="auto"    # auto (default, also "true"): only where the project's .claude has hooks or workflows; all: also ~/.claude; false or --no-claude-code: off
 SANDBOX="false"
 EXPERTS="true"        # on by default (with subagents); EXPERTS=false or --no-experts turns the expert tool off
@@ -26449,6 +26617,7 @@ TEMPLATE_EFFORT="${LETS_CODE_TEMPLATE_EFFORT:-${TEMPLATE_EFFORT}}"
 MANDATE="${LETS_CODE_MANDATE:-${MANDATE}}"
 MODE="${LETS_CODE_MODE:-${MODE}}"
 SUBAGENTS="${LETS_CODE_SUBAGENTS:-${SUBAGENTS}}"
+SUBAGENT_TIMEOUT="${LETS_CODE_SUBAGENT_TIMEOUT:-${SUBAGENT_TIMEOUT}}"
 EXPERTS="${LETS_CODE_EXPERTS:-${EXPERTS}}"
 CORE_MEMORY="${LETS_CODE_CORE_MEMORY:-${CORE_MEMORY}}"
 CORE_MEMORY_HEADLINES="${LETS_CODE_CORE_MEMORY_HEADLINES:-${CORE_MEMORY_HEADLINES}}"
@@ -26511,6 +26680,9 @@ while [ $# -gt 0 ]; do
         --no-mandate) MANDATE=false; NO_MANDATE=true; shift ;;
         --subagents) SUBAGENTS=true; shift ;;
         --no-subagents) SUBAGENTS=false; shift ;;
+        --subagent-timeout) [ -n "${2:-}" ] || { log_error "--subagent-timeout requires seconds (0 = no limit)."; exit 1; }
+                    SUBAGENT_TIMEOUT="$2"; shift 2 ;;
+        --subagent-timeout=*) SUBAGENT_TIMEOUT="${1#--subagent-timeout=}"; shift ;;
         --experts) EXPERTS=true; shift ;;
         --no-experts) EXPERTS=false; shift ;;
         --core-memory) CORE_MEMORY=true; shift ;;
@@ -27074,9 +27246,14 @@ case "$(lc "${MANDATE}")" in
 esac
 case "$(lc "${SUBAGENTS}")" in
     true|yes|1|on)
+        case "$(lc "${SUBAGENT_TIMEOUT}")" in
+            0|off|none|no|false) SUBAGENT_TIMEOUT=0 ;;
+            *) case "${SUBAGENT_TIMEOUT}" in ''|*[!0-9]*) log_error "SUBAGENT_TIMEOUT must be seconds (0 = no limit), got: ${SUBAGENT_TIMEOUT}"; exit 1 ;; esac
+               [ "${SUBAGENT_TIMEOUT}" -le 86400 ] || { log_error "SUBAGENT_TIMEOUT is at most 86400 (24h), got: ${SUBAGENT_TIMEOUT}"; exit 1; } ;;
+        esac
         pi_write_subagent_extension
         write_default_agents
-        export LETS_CODE_SUBAGENTS_ON=1 LETS_CODE_MODEL="${MODEL}"
+        export LETS_CODE_SUBAGENTS_ON=1 LETS_CODE_MODEL="${MODEL}" LETS_CODE_SUBAGENT_TIMEOUT="${SUBAGENT_TIMEOUT}"
         FEAT_DESC="${FEAT_DESC:+${FEAT_DESC}  }subagents: on" ;;
 esac
 # remembered: true, false or empty (never decided), from lets-code-state.json

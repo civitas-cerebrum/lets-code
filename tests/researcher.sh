@@ -34,7 +34,7 @@ t "everywhere"                   "$(grep -cE '^(platform|agent_dir|append_prompt
 t "setup gated by its marker"    "$(sed -n 's/^requires: //p; s/^setup: //p' "${af}" | tr '\n' ' ')" "researcher/runtime/.installed researcher/setup "
 t "setup written, pins filled"   "$(bash -n "${D}/setup" && grep -c '^pins="@playwright/cli@[0-9][0-9.]*"$' "${D}/setup")" 1
 t "setup: npm without scripts"   "$(grep -q 'npm install --ignore-scripts' "${D}/setup" && ! grep -E 'npm (i|install) ' "${D}/setup" | grep -qv -- --ignore-scripts && echo yes)" yes
-t "timeout 2700"                 "$(sed -n 's/^timeout: //p' "${af}")" 2700
+t "no timeout of its own (the set limit)" "$(sed -n 's/^timeout: //p' "${af}")" ""
 t "use_for fits the line"        "$([ "$(sed -n 's/^use_for: //p' "${af}" | wc -c)" -le 101 ] && echo yes)" yes
 t "brief template"               "$(sed -n '/^brief:$/,/^---$/s/^  - \([a-z_]*\).*/\1/p' "${af}" | tr '\n' ' ')" "question scope criteria known state "
 t "one required field"           "$(grep -c '^  - [a-z_]* (required):' "${af}")" 1

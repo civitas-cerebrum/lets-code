@@ -101,12 +101,23 @@ message({action: "list"})
 
 `to` is a pid, a pi session id (or its first six characters), a session
 name (`/name`), a subagent's agent name, `parent` (the orchestrator that
-started this subagent), `children` (this session's running subagents) or
-`repo` (every other session in this git repository, its worktrees
-included). The tool waits up to `wait` seconds (default 10, at most 60)
-and reports each recipient: `delivered` (it is in that session's
+started this subagent), `children` (this session's running subagents),
+`siblings` (the other subagents of this one's parent: the runs of one
+parallel call) or `repo` (every other session in this git repository, its
+worktrees included). The tool waits up to `wait` seconds (default 10, at
+most 60) and reports each recipient: `delivered` (it is in that session's
 conversation now), `queued` (not taken yet; it is shown as soon as that
 session polls its inbox again) or `undeliverable` (no such session).
+
+`message({action: "wait"})` waits for the next message to this session (up
+to `wait` seconds, default 120, at most 600). With `to` it ends early once
+nobody it names is running, since no one is left to answer, and a wait that
+times out names who still runs. Sessions working in parallel use it to
+integrate each other's work: the tool's line asks them to say what they
+change before others rely on it and to wait for the other's word before
+integrating its part. Runs started together (`subagent` `tasks:[...]`,
+`expert` `runs:[...]`) also get a "Working alongside" section in their task
+that names their siblings and their tasks.
 
 The receiving session checks its inbox every second and shows the message
 in its conversation, framed as data, its text between delimiters that

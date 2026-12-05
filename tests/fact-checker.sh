@@ -26,7 +26,7 @@ t "agent file written"           "$(grep -c '^# Written by lets-code (fact-check
 t "a lead with the expert tool"  "$(sed -n 's/^role: //p' "${af}") $(sed -n 's/^tools: //p' "${af}")" "lead read, bash, write, grep, find, ls, expert"
 t "its team: researcher, video, pdf-proofer" "$(sed -n 's/^team: //p' "${af}")" "researcher, video, pdf-proofer"
 pf="${PI_AGENT_DIR}/agents/pdf-proofer.md"
-t "the proofer: team only, a reviewer" "$(sed -n 's/^route: //p; s/^role: //p; s/^timeout: //p' "${pf}" | tr '\n' ' ')" "reviewer 1200 false "
+t "the proofer: team only, a reviewer" "$(sed -n 's/^route: //p; s/^role: //p; s/^timeout: //p' "${pf}" | tr '\n' ' ')" "reviewer false "
 t "the proofer: the standard, the proof, the pages, the source" "$(grep -c "${D}/ref/method.md" "${pf}") $(grep -c "${PI_AGENT_DIR}/video/bin/video pdf --proof" "${pf}") $(grep -c 'proof.png' "${pf}") $(grep -c '^4\. Against the source (report.md)' "${pf}") $(grep -c '@@' "${pf}" || true)" "1 1 1 1 0"
 t "the proofer: its final message" "$(grep -E '^(## |`P|The first line)' "${pf}" | tr '\n' '|')" "## The standard|## Order of work|## Severity|## Rules|## Final message|The first line is \`VERDICT: APPROVE\` or \`VERDICT: REVISE\`.|## Summary|## Findings|\`P<n> | <blocker|major|minor> | <place> | <title>\`|## Previous|\`P<n> | FIXED|OPEN\` per previous finding; \"none\" without them.|"
 t "the proofer: the design's integrity" "$(grep -c "for the design's" "${pf}") $(grep -c 'missing or uneven padding and margins' "${pf}") $(grep -c 'a styling or layout glitch the eye sees' "${pf}") $(grep -c 'fix "template: ..."' "${pf}")" "1 1 1 1"

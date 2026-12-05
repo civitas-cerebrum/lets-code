@@ -36,11 +36,22 @@ trusted. Calls: `{agent, task}`, `{tasks: [...]}` for parallel work (at most
 the same provider and guards, with its own context, and cannot start
 children of its own. A child thinks at `medium` unless its agent file sets
 `thinking:`; a level switched to in a session does not carry over. Output is
-capped at 50 KB per agent. A task gets 30 minutes unless its agent file sets
-`timeout:` (`LETS_CODE_SUBAGENT_TIMEOUT` changes the default, in seconds);
-a cut task's result names its last tool calls, e.g. `[cut at its 1800s
-budget — last: bash {"command":"npm test"}; not finished]`, so the next
-task can be narrowed to that obstacle instead of re-sent.
+capped at 50 KB per agent.
+
+A task gets 90 minutes. The limit comes from, first to last: the call's
+`timeout` (seconds, `0` = no limit), the agent file's `timeout:`, the
+session's `/subagent-timeout` (`/subagent-timeout 2h`, `off`, `default`),
+and the setting `SUBAGENT_TIMEOUT` (config, `LETS_CODE_SUBAGENT_TIMEOUT` or
+`--subagent-timeout`, default 5400). A running task gets more time with
+`subagent({action: "extend", run, timeout})`, where `timeout` is the
+seconds to add (the `expert` tool has the same `status` and `extend`
+actions). The dispatcher is asked to keep an eye on its runs: `status`
+shows each run's time left and its last activity, and 10 minutes before a
+limit of 5 minutes or more (a fifth of a shorter one) lets-code tells it
+whether the run is still working, so a busy run is extended and a stuck one
+stopped. A cut task's result names its last tool calls, e.g. `[cut at its
+5400s budget — last: bash {"command":"npm test"}; not finished]`, so the
+next task can be narrowed to that obstacle instead of re-sent.
 
 Subagent runs never hold up the main session. In the interactive session a
 `subagent`, `expert` or `workflow` call returns at once and its runs go on

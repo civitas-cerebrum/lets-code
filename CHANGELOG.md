@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+- experts hand back output that builds and runs: their task says to build
+  or run what they made and report it, and a run whose last change to a
+  runnable file has no command after it gets one more turn to do so
+  (`LETS_CODE_HANDBACK_CHECK=0` turns it off)
+- parallel runs work together: each run of a `tasks:[...]` / `runs:[...]`
+  call learns its siblings and their tasks and is asked to announce what it
+  changes and to wait for a sibling's word before integrating its part; the
+  message tool gains `to: "siblings"` and `action: "wait"` (it ends early
+  when no one is left to answer)
+- subagent and expert tasks get 90 minutes by default (was 30; the built-in
+  experts no longer pin shorter limits); the limit is `SUBAGENT_TIMEOUT`
+  (config, `--subagent-timeout`), `/subagent-timeout` for one session, or a
+  call's `timeout`; `action: "extend"` gives a running task more time, and
+  the dispatcher is told 10 minutes before a limit whether the run is still
+  working; `status` shows each run's time left and last activity
+
 ## 0.1.0
 
 The first release. One bash script that points the pi coding agent at the

@@ -24,7 +24,7 @@ t "an expert"                     "$(sed -n 's/^expert: //p' "${af}")" true
 t "read and run, no edit"         "$(sed -n 's/^tools: //p' "${af}")" "read, bash, grep, find, ls"
 t "the reviewer role"             "$(sed -n 's/^role: //p' "${af}")" reviewer
 t "everywhere, nothing to set up" "$(grep -cE '^(platform|setup|setup_note|requires|agent_dir|append_prompt):' "${af}" || true)" 0
-t "timeout 1800"                  "$(sed -n 's/^timeout: //p' "${af}")" 1800
+t "no timeout of its own (the set limit)" "$(sed -n 's/^timeout: //p' "${af}")" ""
 t "use_for fits the line"         "$([ "$(sed -n 's/^use_for: //p' "${af}" | wc -c)" -le 101 ] && echo yes)" yes
 t "brief template"                "$(sed -n 's/^  - \([a-z_]*\).*/\1/p' "${af}" | tr '\n' ' ')" "diff context conventions previous_findings constraints "
 t "one required field"            "$(grep -c '^  - [a-z_]* (required):' "${af}")" 1

@@ -25,7 +25,7 @@ t "pi's file tools, no more"      "$(sed -n 's/^tools: //p' "${af}")" "read, bas
 t "the developer role"            "$(sed -n 's/^role: //p' "${af}")" developer
 t "everywhere, nothing to set up" "$(grep -cE '^(platform|setup|setup_note|requires|agent_dir|append_prompt):' "${af}" || true)" 0
 t "not in the always-on line"     "$(sed -n 's/^route: //p' "${af}")" false
-t "timeout 3600"                  "$(sed -n 's/^timeout: //p' "${af}")" 3600
+t "no timeout of its own (the set limit)" "$(sed -n 's/^timeout: //p' "${af}")" ""
 t "use_for fits the line"         "$([ "$(sed -n 's/^use_for: //p' "${af}" | wc -c)" -le 101 ] && echo yes)" yes
 t "brief template"                "$(sed -n 's/^  - \([a-z_]*\).*/\1/p' "${af}" | tr '\n' ' ')" "task criteria mode plan findings how_to_run constraints "
 t "one required field"            "$(grep -c '^  - [a-z_]* (required):' "${af}")" 1

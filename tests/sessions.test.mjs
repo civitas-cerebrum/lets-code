@@ -478,6 +478,27 @@ t("alive: a dead pid", A.mod.alive(deadPid()), false);
 	has("undeliverable: says not to reach it another way", textOf(await A.send({ to: "nobody-anywhere", text: "x" })), "Do not reach it another way (its terminal, its files): tell the user.");
 }
 
+// --- siblings and wait: the runs of one parallel call reach and wait for each other
+{
+	const pidS = livePid();
+	const S = await load({ pid: pidS, ppid: 1, depth: 1, env: { LETS_CODE_AGENT_NAME: "tester", LETS_CODE_PARENT_PID: String(process.pid) } });
+	await S.start({ cwd: repoA });
+	const a0 = A.sent.length;
+	const r = await S.send({ to: "siblings", text: "I define parse() in src/p.ts", wait: 5 });
+	has("siblings: the other run of the parent has it", textOf(r), `delivered: developer (pid ${pidB})`);
+	t("siblings: not the parent", A.sent.length, a0);
+	has("siblings: a top session has none", textOf(await A.send({ to: "siblings", text: "x" })), "this session is not a subagent");
+	const w = B.send({ action: "wait", wait: 10 });
+	await sleep(300); await S.send({ to: String(pidB), text: "parse() is in", wait: 0 });
+	has("wait: returns once a message arrives", textOf(await w), "A message arrived; it follows.");
+	has("wait: a timeout names who still runs", textOf(await B.send({ action: "wait", to: "siblings", wait: 1 })), `Still running: tester (pid ${pidS}`);
+	await S.handlers.session_shutdown({ reason: "quit" });
+	const t0 = Date.now(), gone = textOf(await B.send({ action: "wait", to: "siblings", wait: 30 }));
+	t("wait: nobody left to answer -> ends at once", [gone.includes("no one is left to answer"), Date.now() - t0 < 5000], [true, true]);
+	const P = await load({ pid: livePid() }); await P.start({ cwd: repoA, mode: "print" });
+	has("wait: a print run has no inbox to wait on", textOf(await P.send({ action: "wait", wait: 1 })), "takes no messages");
+}
+
 for (const h of [A, B, C]) await h.handlers.session_shutdown({ reason: "quit" });
 console.log(`\n${n} checks, ${fail ? "FAILURES" : "all passed"}`);
 process.exit(fail);

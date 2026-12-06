@@ -51,7 +51,7 @@ t "agent: the reviewer role"       "$(sed -n 's/^role: //p' "${af}")" reviewer
 t "agent: an expert"               "$(sed -n 's/^expert: //p' "${af}")" true
 t "agent: everywhere (no platform)" "$(grep -c '^platform:' "${af}")" 0
 t "agent: nothing to set up"       "$(grep -c -E '^(setup|setup_note|requires|agent_dir):' "${af}")" 0
-t "agent: timeout 1800"            "$(grep '^timeout:' "${af}")" "timeout: 1800"
+t "agent: no timeout of its own"   "$(grep '^timeout:' "${af}")" ""
 t "agent: use_for fits the line"   "$([ "$(sed -n 's/^use_for: //p' "${af}" | wc -c)" -le 101 ] && echo yes)" yes
 t "agent: keywords fit"            "$([ "$(sed -n 's/^keywords: //p' "${af}" | wc -c)" -le 41 ] && echo yes)" yes
 t "agent: brief template"          "$(sed -n 's/^  - \([a-z_]*\).*/\1/p' "${af}" | tr '\n' ' ')" "criteria artifact claim how_to_run constraints "

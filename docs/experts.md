@@ -440,6 +440,18 @@ expert: with tens of experts a flag each would not scale.
 /experts disable <name>      dormant again; remembered
 ```
 
+## What comes back runs
+
+An expert hands back what it made in a state that builds and runs. Its task
+ends with that rule: code, scripts, tests or a config a tool loads are built
+or run by the expert itself, failures fixed, and the answer says what ran
+and how it went; a review or an answer needs no run. When a run writes or
+edits a file that can run (not docs, data or images) and runs no command
+after its last such change, lets-code gives it one more turn to build or
+run it, and that turn's answer is the one that comes back. Any command
+counts as a run, since the expert saw its result. `LETS_CODE_HANDBACK_CHECK=0`
+turns both off.
+
 ## Many experts
 
 Each entry in the line is the name and its `use_for`.

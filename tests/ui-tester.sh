@@ -67,7 +67,7 @@ t "agent: no agent dir"            "$(grep -c '^agent_dir:' "${af}")" 0
 t "agent: prompt exists"           "$([ -f "${PI_AGENT_DIR}/$(sed -n 's/^append_prompt: //p' "${af}")" ] && echo yes)" yes
 t "agent: requires the install"    "$([ -e "${PI_AGENT_DIR}/$(sed -n 's/^requires: //p' "${af}")" ] && echo yes)" yes
 t "agent: pi's tools"              "$(sed -n 's/^tools: //p' "${af}")" "bash, read, edit, write, grep, find, ls"
-t "agent: timeout 3600"            "$(grep '^timeout:' "${af}")" "timeout: 3600"
+t "agent: no timeout of its own"   "$(grep '^timeout:' "${af}")" ""
 t "agent: an expert"               "$(sed -n 's/^expert: //p' "${af}")" true
 t "agent: not on Termux"           "$(sed -n 's/^platform: //p' "${af}")" "linux, darwin, win32"
 t "agent: its setup script"        "$([ -x "${PI_AGENT_DIR}/$(sed -n 's/^setup: //p' "${af}")" ] && echo yes)" yes

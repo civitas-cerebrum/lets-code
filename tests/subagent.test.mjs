@@ -158,6 +158,7 @@ import { symlinkSync } from "node:fs"; import { execFileSync } from "node:child_
 }
 let fail = 0, n = 0;
 const t = (name, got, want) => { n++; const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) { fail = 1; console.log(`FAIL ${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); } else console.log(`ok    ${name}`); };
+const has = (name, text, part) => t(name, String(text).includes(part) ? part : String(text).slice(0, 300), part);
 
 let loads = 0;
 async function load(env = {}) {
@@ -236,7 +237,7 @@ async function load(env = {}) {
 	const h = await load({ LETS_CODE_MODE: "ask" });
 	t("tool registered", h.tool?.name, "subagent");
 	t("prompt snippet names the agents", /^subagent: delegate to agents \((scout, worker|worker, scout)\); parallel or chained$/.test(h.tool.promptSnippet), true);
-	t("one short guideline that says it already exists", [h.tool.promptGuidelines.length, /never build your own/.test(h.tool.promptGuidelines[0]), h.tool.promptGuidelines[0].length < 120], [1, true, true]);
+	t("two short guidelines: it already exists; watch, extend, stop", [h.tool.promptGuidelines.length, /never build your own/.test(h.tool.promptGuidelines[0]), /status[\s\S]*extend[\s\S]*stopped/.test(h.tool.promptGuidelines[1]), h.tool.promptGuidelines.every((g) => g.length < 140)], [2, true, true, true]);
 	t("description names the agents and stays short", [/scout/.test(h.tool.description), h.tool.description.length < 160], [true, true]);
 	const r = await h.run({ agent: "scout", task: "find the config" });
 	t("single: not an error", r.isError, false);
@@ -368,7 +369,7 @@ async function load(env = {}) {
 	const slow = await on.run({ agent: "slow", task: "slow down" });
 	t("timeout stops the child", [slow.isError, /timed out after 1s/.test(slow.content[0].text), Date.now() - started < 8000], [true, true, true]);
 	t("a cut run says where it stopped", slow.content[0].text.includes('[cut at its 1s budget — last: bash {"command":"ls"}; not finished]'), true);
-	t("default task budget: 30 minutes", mod.SUBAGENT_TIMEOUT, 1800);
+	t("default task budget: 90 minutes", mod.SUBAGENT_TIMEOUT, 5400);
 	// an agent file without timeout: gets LETS_CODE_SUBAGENT_TIMEOUT; one with it keeps its own
 	writeFileSync(join(agentDir, "agents", "slow2.md"), "---\ndescription: times out later\ntimeout: 2\n---\nx\n");
 	const short = await load({ LETS_CODE_SUBAGENT_TIMEOUT: "1" });
@@ -377,9 +378,42 @@ async function load(env = {}) {
 	t("no timeout in the file: the default budget applies", [dflt.isError, /timed out after 1s/.test(dflt.content[0].text)], [true, true]);
 	const own = await short.run({ agent: "slow2", task: "slow with its own" });
 	t("a timeout in the file wins", /timed out after 2s[\s\S]*\[cut at its 2s budget/.test(own.content[0].text), true);
+	const call = await short.run({ agent: "slow2", task: "slow, the call says less", timeout: 1 });
+	t("a call's timeout goes before the file's", /timed out after 1s/.test(call.content[0].text), true);
+	t("a bad call timeout: refused, nothing runs", [(await short.run({ agent: "worker", task: "x", timeout: -3 })).isError, (await short.run({ agent: "worker", task: "x", timeout: 1.5 })).content[0].text], [true, "timeout is seconds, 1 to 86400, or 0 for no limit."]);
+	// /subagent-timeout: the session's limit, over the setting, under the file's and the call's
+	const cmd = short.commands["subagent-timeout"], notes = [];
+	const say = async (a) => { await cmd.handler(a, { hasUI: true, ui: { notify: (m) => notes.push(m) } }); return notes.at(-1); };
+	has("/subagent-timeout: shows the limit and where it comes from", await say(""), "Subagent task limit: 1s (SUBAGENT_TIMEOUT)");
+	has("/subagent-timeout 2: this session", await say("2"), "2s for this session");
+	t("/subagent-timeout: the task limit follows", short.mod.taskTimeout(), 2);
+	const sess = await short.run({ agent: "worker", task: "slow under the session's limit" });
+	t("/subagent-timeout: a task without its own gets the session's", /timed out after 2s/.test(sess.content[0].text), true);
+	t("/subagent-timeout 30m, 2h, off", [await say("30m"), short.mod.taskTimeout(), await say("2h"), short.mod.taskTimeout(), await say("off"), short.mod.taskTimeout()].map(String),
+		["Subagent task limit: 30 min for this session (tasks already running keep theirs).", "1800", "Subagent task limit: 2h for this session (tasks already running keep theirs).", "7200", "Subagent task limit: none for this session (tasks already running keep theirs).", "0"]);
+	has("/subagent-timeout: a bad value shows the usage", await say("25h"), "Usage: /subagent-timeout");
+	has("/subagent-timeout default: back to the setting", await say("default"), "Subagent task limit: 1s (SUBAGENT_TIMEOUT)");
+	// extend: a running task gets more time; status shows time left and last activity
+	{
+		const ext = await load({ LETS_CODE_SUBAGENT_TIMEOUT: "2" });
+		const t0 = Date.now(), p = ext.run({ agent: "worker", task: "slow, extended" });
+		let live; for (let i = 0; i < 100 && !(live = ext.mod.registry().runs.find((r) => r.status === "running" && r.task.includes("slow, extended"))); i++) await new Promise((r) => setTimeout(r, 20));
+		has("status: time left of its limit, last activity", (await ext.run({ action: "status" })).content[0].text, "left of 2s, last activity");
+		const e = await ext.run({ action: "extend", run: live?.id ?? "?", timeout: 2 });
+		t("extend: reported", [e.isError, /2s more, \d+s left of 4s/.test(e.content[0].text)], [false, true]);
+		const done = await p;
+		t("extend: the task runs to its new limit", [/timed out after 4s/.test(done.content[0].text), Date.now() - t0 >= 3500], [true, true]);
+		has("extend: nothing running by that name", (await ext.run({ action: "extend", run: "nobody", timeout: 60 })).content[0].text, 'No running run "nobody"');
+		has("extend: seconds are needed", (await ext.run({ action: "extend", run: "all", timeout: 0 })).content[0].text, "Give timeout");
+		const now = Date.now(), r = { agent: "dev", id: "r1", started: now - 80 * 60_000, deadline: now + 10 * 60_000, limit: 5400, events: [{ t: "tool", at: now - 30_000 }] };
+		t("near limit, active: extend it", ext.mod.nearLimitText(r, now), 'dev (run r1) has 10 min left of its 1.5h limit and is still working (last activity 30s ago). If it needs more time, extend it: subagent({action: "extend", run: "r1", timeout: <seconds to add>}).'.replace("1.5h", ext.mod.timeoutText(5400)));
+		has("near limit, quiet: check, stop if stuck", ext.mod.nearLimitText({ ...r, events: [{ t: "tool", at: now - 20 * 60_000 }] }, now), "has done nothing for 20 min: check it (subagent status); if it is stuck, stop it");
+		delete process.env.LETS_CODE_SUBAGENT_TIMEOUT;
+	}
+	t("parseTimeout", ["", "0", "off", "none", "60", "86400", "86401", "-1", "1.5", "x"].map((v) => short.mod.parseTimeout(v)), [null, 0, 0, 0, 60, 86400, null, null, null, null]);
 	delete process.env.LETS_CODE_SUBAGENT_TIMEOUT;
 	rmSync(join(agentDir, "agents", "slow2.md"));
-	t("bad env budget: the default", (await load({ LETS_CODE_SUBAGENT_TIMEOUT: "abc" })).mod.SUBAGENT_TIMEOUT, 1800);
+	t("bad env budget: the default", (await load({ LETS_CODE_SUBAGENT_TIMEOUT: "abc" })).mod.SUBAGENT_TIMEOUT, 5400);
 	delete process.env.LETS_CODE_SUBAGENT_TIMEOUT;
 	const evs = ["read", "edit", "bash", "bash"].map((name, i) => ({ t: "tool", id: String(i), name, args: name === "edit" ? { path: "a.ts", text: "y".repeat(200) } : { command: `step ${i}` }, done: true, output: "", cut: 0, v: 0, at: 0 }));
 	const steps = mod.lastSteps({ events: [{ t: "note", text: "x", v: 0, at: 0 }, ...evs] });
@@ -408,7 +442,7 @@ async function load(env = {}) {
 		writeFileSync(join(rea, "runtime", "node_modules", "rea-agents", "package.json"), "{}");
 		const ra = mod.parseAgentFile(file, "reverse-engineer.md", "user");
 		t("reverse-engineer: parses with its environment", ra && [ra.name, ra.agentDir, ra.skills, ra.appendPrompt, ra.timeout],
-			["reverse-engineer", join(rea, "agent"), [join(rea, "runtime", "node_modules", "rea-agents", "skills", "reverse-engineer-anything")], join(rea, "prompt.md"), 3600]);
+			["reverse-engineer", join(rea, "agent"), [join(rea, "runtime", "node_modules", "rea-agents", "skills", "reverse-engineer-anything")], join(rea, "prompt.md"), undefined]);
 		t("reverse-engineer: description fits the jobs line", ra && ra.description.length <= 60, true);
 		t("reverse-engineer: an expert", !!ra?.expert, true);
 		rmSync(join(rea, "runtime"), { recursive: true });

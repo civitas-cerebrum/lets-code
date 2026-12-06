@@ -42,6 +42,10 @@ process.stdin.on("data", (d) => {
     if (c.type !== "prompt") { out({ type: "response", id: c.id, command: c.type, success: true }); continue; }
     if (first) { first = false; fs.writeFileSync(path.join(process.env.FAKE_PI_DIR, "call-" + id + ".json"), JSON.stringify({ argv: process.argv.slice(2), task: c.message, agentDir: process.env.PI_CODING_AGENT_DIR, depth: process.env.LETS_CODE_SUBAGENT_DEPTH, max: process.env.LETS_CODE_SUBAGENT_MAX_DEPTH, team: process.env.LETS_CODE_EXPERT_TEAM })); }
     out({ type: "response", id: c.id, command: "prompt", success: true, data: { disposition: "started" } });
+    fs.appendFileSync(path.join(process.env.FAKE_PI_DIR, "..", "prompts"), JSON.stringify(c.message) + "\\n");
+    // a brief that names tool calls (WRITE <path>, RUN, FAIL_WRITE <path>) makes them, on its first turn only
+    const tool = (name, args, isError = false) => { const id = name + Math.random(); out({ type: "tool_execution_start", toolCallId: id, toolName: name, args }); out({ type: "tool_execution_end", toolCallId: id, toolName: name, result: { content: [] }, isError }); };
+    if (/^Task: /.test(c.message)) for (const m of c.message.matchAll(/\\b(WRITE|RUN|FAIL_WRITE)\\b(?: (\\S+))?/g)) m[1] === "RUN" ? tool("bash", { command: "make" }) : tool(m[1] === "WRITE" ? "write" : "edit", { path: m[2], content: "x" }, m[1] === "FAIL_WRITE");
     out({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "Result for: " + c.message.replace(/^Task: /, "") }], usage: { input: 10, output: 5 }, stopReason: "stop" } });
     out({ type: "agent_settled" });
   }
@@ -300,7 +304,7 @@ const brief = { target: "/bin/true", question: "what does --version print", purp
 	const a = sub.parseAgentFile(body, join(agentDir, "agents", "ui-tester.md"), "user", undefined, false, true);
 	t("ui-tester: an expert", [a?.name, !!a?.expert], ["ui-tester", true]);
 	t("ui-tester: brief", a?.expert?.brief.map((f) => `${f.name}${f.required ? "*" : ""}`), ["target*", "platform", "goal*", "how_to_run", "scope", "constraints"]);
-	t("ui-tester: no agent dir of its own; its prompt", [a?.agentDir, a?.appendPrompt, a?.timeout], [undefined, join(agentDir, "ui-tester", "prompt.md"), 3600]);
+	t("ui-tester: no agent dir of its own; its prompt", [a?.agentDir, a?.appendPrompt, a?.timeout], [undefined, join(agentDir, "ui-tester", "prompt.md"), undefined]);
 	t("ui-tester: setup under the agent dir", a?.expert?.setup, join(agentDir, "ui-tester", "setup"));
 	t("ui-tester: not set up before its setup", a?.expert?.ready, false);
 	t("ui-tester: Linux, macOS and Windows only (not Termux: process.platform android)", [sub.platformOk(a?.expert?.platform), a?.expert?.platform.split(/[,\s]+/).includes("android")], [["linux", "darwin", "win32"].includes(process.platform), false]);
@@ -319,7 +323,7 @@ const brief = { target: "/bin/true", question: "what does --version print", purp
 	const a = sub.parseAgentFile(body, join(agentDir, "agents", "acceptance-judge.md"), "user", undefined, false, true);
 	t("judge: an expert", [a?.name, !!a?.expert], ["acceptance-judge", true]);
 	t("judge: brief", a?.expert?.brief.map((f) => `${f.name}${f.required ? "*" : ""}`), ["criteria*", "artifact*", "claim", "how_to_run", "constraints"]);
-	t("judge: its prompt, no agent dir", [a?.agentDir, a?.appendPrompt, a?.timeout], [undefined, join(agentDir, "acceptance-judge", "prompt.md"), 1800]);
+	t("judge: its prompt, no agent dir", [a?.agentDir, a?.appendPrompt, a?.timeout], [undefined, join(agentDir, "acceptance-judge", "prompt.md"), undefined]);
 	t("judge: not ready while its prompt is missing", a?.expert?.ready, existsSync(join(agentDir, "acceptance-judge", "prompt.md")));
 	mkdirSync(join(agentDir, "acceptance-judge"), { recursive: true }); writeFileSync(join(agentDir, "acceptance-judge", "prompt.md"), "x");
 	const b = sub.parseAgentFile(body, join(agentDir, "agents", "acceptance-judge.md"), "user", undefined, false, true);
@@ -345,15 +349,15 @@ const brief = { target: "/bin/true", question: "what does --version print", purp
 		return lc.slice(start, lc.indexOf("\nLC_EOF\n", start) + 1);
 	};
 	const want = {
-		developer: { tools: ["read", "bash", "edit", "write", "grep", "find", "ls"], role: "developer", timeout: 3600, brief: ["task*", "criteria", "mode", "plan", "findings", "how_to_run", "constraints"] },
-		"expert-reviewer": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: 1800, brief: ["diff*", "criteria", "context", "previous_findings", "how_to_run", "constraints"] },
-		"design-reviewer": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: 1800, brief: ["diff*", "context", "conventions", "previous_findings", "constraints"] },
-		researcher: { tools: ["read", "bash", "grep", "find", "ls"], role: "researcher", timeout: 2700, brief: ["question*", "scope", "criteria", "known", "state"] },
-		"video": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: 3600, brief: ["video*", "task", "claims", "question", "outputs", "options", "pdf", "job"] },
+		developer: { tools: ["read", "bash", "edit", "write", "grep", "find", "ls"], role: "developer", timeout: undefined, brief: ["task*", "criteria", "mode", "plan", "findings", "how_to_run", "constraints"] },
+		"expert-reviewer": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: undefined, brief: ["diff*", "criteria", "context", "previous_findings", "how_to_run", "constraints"] },
+		"design-reviewer": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: undefined, brief: ["diff*", "context", "conventions", "previous_findings", "constraints"] },
+		researcher: { tools: ["read", "bash", "grep", "find", "ls"], role: "researcher", timeout: undefined, brief: ["question*", "scope", "criteria", "known", "state"] },
+		"video": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: undefined, brief: ["video*", "task", "claims", "question", "outputs", "options", "pdf", "job"] },
 		"fact-checker": { tools: ["read", "bash", "write", "grep", "find", "ls", "expert"], role: "lead", timeout: 7200, brief: ["source*", "focus", "known", "as_of", "limits", "output"] },
-		"pdf-proofer": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: 1200, brief: ["report*", "source*", "previous_findings"] },
-		tester: { tools: ["read", "bash", "edit", "write", "grep", "find", "ls", "expert"], role: "tester", timeout: 3600, brief: ["target*", "goal*", "criteria", "how_to_run", "scope", "constraints", "report"] },
-		"api-tester": { tools: ["read", "bash", "edit", "write", "grep", "find", "ls"], role: "developer", timeout: 3600, brief: ["target*", "goal*", "spec", "auth", "how_to_run", "scope", "constraints"] },
+		"pdf-proofer": { tools: ["read", "bash", "grep", "find", "ls"], role: "reviewer", timeout: undefined, brief: ["report*", "source*", "previous_findings"] },
+		tester: { tools: ["read", "bash", "edit", "write", "grep", "find", "ls", "expert"], role: "tester", timeout: undefined, brief: ["target*", "goal*", "criteria", "how_to_run", "scope", "constraints", "report"] },
+		"api-tester": { tools: ["read", "bash", "edit", "write", "grep", "find", "ls"], role: "developer", timeout: undefined, brief: ["target*", "goal*", "spec", "auth", "how_to_run", "scope", "constraints"] },
 	};
 	const routedNot = ["developer", "api-tester", "pdf-proofer"];
 	for (const [name, w] of Object.entries(want)) {
@@ -451,6 +455,56 @@ const brief = { target: "/bin/true", question: "what does --version print", purp
 	t("team: its specialists start nothing (depth 2 of 2)", (await load({ LETS_CODE_SUBAGENT_DEPTH: "2", LETS_CODE_SUBAGENT_MAX_DEPTH: "2", LETS_CODE_EXPERT_TEAM: "spec" })).tool, null);
 	t("team: a project's agent cannot raise its depth", sub.parseAgentFile(readFileSync(join(agentDir, "agents", "lead.md"), "utf8"), join(agentDir, "agents", "lead.md"), "project", undefined, false, true)?.source, "project");
 	rmSync(join(agentDir, "agents", "spec.md")); rmSync(join(agentDir, "agents", "lead.md"));
+}
+
+// --- the hand-back check: a code file written and not run after gets one more turn
+{
+	const prompts = () => existsSync(join(work, "prompts")) ? readFileSync(join(work, "prompts"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : [];
+	const go = async (question) => { rmSync(join(work, "prompts"), { force: true }); const m = await load(); return out(await run(m.tool, { action: "run", name: "helper", brief: { target: "/x", question } }, ctx([]))); };
+	let r = await go("WRITE src/app.py");
+	let p = prompts();
+	has("handback: the task carries the rule", p[0], "Before you hand back: if what you produced compiles or runs");
+	t("handback: written, not run -> a second turn naming the file", [p.length, /^Before your answer goes back: you changed src\/app\.py and ran nothing after that/.test(p[1] ?? "")], [2, true]);
+	has("handback: its answer replaces the first", r, "Result for: Before your answer goes back");
+	has("handback: both turns counted", r, "2 turns");
+	await go("WRITE src/app.py RUN"); t("handback: run after the write -> no second turn", prompts().length, 1);
+	await go("RUN; WRITE a.ts WRITE b.ts RUN; WRITE c.go"); t("handback: only writes after the last command", prompts()[1]?.match(/you changed (.*?) and ran/)?.[1], "c.go");
+	await go("WRITE README.md WRITE notes.txt"); t("handback: docs only -> no second turn", prompts().length, 1);
+	await go("FAIL_WRITE x.js"); t("handback: a failed edit changed nothing -> no second turn", prompts().length, 1);
+	await go("nothing to write"); t("handback: no writes -> no second turn", prompts().length, 1);
+	process.env.LETS_CODE_HANDBACK_CHECK = "0"; await go("WRITE src/app.py"); delete process.env.LETS_CODE_HANDBACK_CHECK; p = prompts();
+	t("handback: LETS_CODE_HANDBACK_CHECK=0 -> no rule, no second turn", [p.length, p[0].includes("Before you hand back")], [1, false]);
+	const sub = await import(pathToFileURL(join(ext, "subagents.ts")).href);
+	const ev = (name, args, isError) => ({ t: "tool", name, args, isError });
+	t("unrunWrites: file_path too, each once", sub.unrunWrites([ev("edit", { file_path: "a.rs" }), ev("write", { path: "a.rs" }), ev("read", { path: "b.rs" })]), ["a.rs"]);
+}
+
+// --- parallel runs: each names its peers and how to meet them (sessions on)
+{
+	const m = await load();
+	const two = { action: "run", runs: [{ name: "helper", brief: { target: "/api", question: "define the parse API" } }, { name: "helper", brief: { target: "/ui", question: "wire the UI to parse" } }] };
+	process.env.LETS_CODE_SESSIONS_ON = "1"; clearCalls();
+	await run(m.tool, two, ctx([]));
+	const api = calls().find((c) => c.task.includes("## Question\ndefine the parse API"))?.task ?? "", ui = calls().find((c) => c.task.includes("## Question\nwire the UI"))?.task ?? "";
+	has("parallel: a section on working alongside", api, "## Working alongside\nYou run in parallel with another agent of the same call:\n- helper: /ui wire the UI to parse");
+	has("parallel: the other names its peer too", ui, "- helper: /api define the parse API");
+	has("parallel: message siblings, wait before integrating", api, 'use the message tool with to "siblings"');
+	clearCalls(); await run(m.tool, { action: "run", name: "helper", brief: { target: "/x", question: "alone" } }, ctx([]));
+	t("parallel: a single run gets no section", calls()[0]?.task.includes("Working alongside"), false);
+	delete process.env.LETS_CODE_SESSIONS_ON; clearCalls();
+	await run(m.tool, two, ctx([]));
+	t("parallel: sessions off -> no section (no channel to meet on)", calls().some((c) => c.task.includes("Working alongside")), false);
+	const sub = await import(pathToFileURL(join(ext, "subagents.ts")).href);
+	process.env.LETS_CODE_SESSIONS_ON = "1";
+	has("withPeers: past the concurrency, some start later", sub.withPeers("a", [1, 2, 3].map((i) => ({ agent: `x${i}`, task: `t${i}` })), 0), "2 other agents of the same call (2 run at once: some start later)");
+	delete process.env.LETS_CODE_SESSIONS_ON;
+}
+
+// --- status and extend from the expert tool (a lead with a team has no subagent tool)
+{
+	const m = await load();
+	has("expert status: nothing running", out(await run(m.tool, { action: "status" }, ctx([]))), "No subagent or expert is running.");
+	has("expert extend: nothing by that name", out(await run(m.tool, { action: "extend", name: "helper", timeout: 600 }, ctx([]))), 'No running run "helper"');
 }
 
 // the children stop on their own (input closed, then signals after a grace):

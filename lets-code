@@ -240,6 +240,7 @@
 #                LETS_CODE_CLAUDE_CODE (auto|all|false)
 #                LETS_CODE_EXPERTS (true|false), LETS_CODE_HANDBACK_CHECK (0: an expert's output is not checked to run before it hands back)
 #                LETS_CODE_CORE_MEMORY (true|false), LETS_CODE_CORE_MEMORY_HEADLINES (0..5, default 3)
+#                LETS_CODE_COMPACT_AT (% of the context window at which pi compacts, 50..95, default 80)
 #                LETS_CODE_SESSIONS (true|false), LETS_CODE_SESSIONS_DIR (the registry and inboxes),
 #                LETS_CODE_SESSIONS_AUTOTURN (1: an idle session starts a turn on a message)
 #                LETS_CODE_ABOUT (true|false), LETS_CODE_ABOUT_LOG (<file>: one JSON line per prompt, what was asked and given)
@@ -754,8 +755,10 @@ suggested_thinking_level() {  # suggested_thinking_level <context> <output-cap>
 #                     + hard thinking_token_budget ceiling when thinking)
 #   settings.json -> compaction.enabled = true +
 #                    compaction.modelOverrides["lets-code/<model>"]
-#                    .reserveTokens = output cap + a margin (context/6,
-#                    at most 16k) for pi's low estimate of the context
+#                    .reserveTokens = (100 - COMPACT_AT) % of the context
+#                    (compaction at 80 % by default), at least the output cap
+#                    + a margin (context/6, at most 16k) for pi's low
+#                    estimate of the context
 #                    + modelThinkingLevels["lets-code/<model>"] = startup
 #                    thinking level (when thinking is registered)
 #                    + enableInstallTelemetry = false when the key is absent
@@ -785,7 +788,7 @@ pi_write_configs() {  # pi_write_configs <base> <api> <model> <context> <output-
     # machine's Claude Code sign-in. pi resolves it from the environment.
     [ -z "${CLAUDE_TOKEN:-}" ] || claude_key='$LETS_CODE_CLAUDE_TOKEN'
     LC_CLAUDE_BASE="${claude_base}" LC_CLAUDE_KEY="${claude_key}" LC_CLAUDE_MODELS="${CLAUDE_MODELS:-${CLAUDE_DEFAULT_MODELS:-haiku sonnet opus fable}}" LC_CLAUDE_CONTEXT="${CLAUDE_CONTEXT:-1000000}" LC_CLAUDE_CAP="${CLAUDE_OUTPUT_CAP:-32000}" \
-    PI_AGENT_DIR="$(native_path "${PI_AGENT_DIR}" 2>/dev/null || printf '%s' "${PI_AGENT_DIR}")" LC_PROVIDER="${PROVIDER_ID:-lets-code}" LC_XHIGH_BUDGET="${XHIGH_THINKING_BUDGET:-}" LC_XHIGH_ROOM="${XHIGH_ANSWER_ROOM:-}" LC_XHIGH_CAP="${XHIGH_LEVEL_CAP:-}" python3 - "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "${9:-}" <<'PY'
+    PI_AGENT_DIR="$(native_path "${PI_AGENT_DIR}" 2>/dev/null || printf '%s' "${PI_AGENT_DIR}")" LC_PROVIDER="${PROVIDER_ID:-lets-code}" LC_XHIGH_BUDGET="${XHIGH_THINKING_BUDGET:-}" LC_XHIGH_ROOM="${XHIGH_ANSWER_ROOM:-}" LC_XHIGH_CAP="${XHIGH_LEVEL_CAP:-}" LC_COMPACT_AT="${COMPACT_AT:-}" python3 - "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" "${9:-}" <<'PY'
 import json, os, sys, tempfile
 
 base, api, model, context, cap, vision, reasoning, thinking, effort_map = sys.argv[1:10]
@@ -1021,7 +1024,18 @@ def to_settings(doc):
     # session at xhigh crosses the window by exactly that difference (seen:
     # 212,993 + 49,152 against a 262,144 window, reserve 49,152, and the
     # compaction request itself refused for the same reason)
-    overrides[provider + "/" + model] = {"reserveTokens": max(cap, xhigh_request_cap()) + min(ctx // 6, 16384)}
+    # Compaction of the self-hosted model starts at COMPACT_AT % of the window (default 80): the
+    # reserve is the rest, but never less than the room above, so a window too
+    # small for that (a large reply budget in a small window) compacts earlier,
+    # never into a refused request
+    try:
+        at = int(os.environ.get("LC_COMPACT_AT") or 80)
+    except ValueError:
+        at = 80
+    at = min(95, max(50, at))
+    floor = max(cap, xhigh_request_cap()) + min(ctx // 6, 16384)
+    # Claude (the Anthropic provider) keeps the floor: COMPACT_AT is for the self-hosted model
+    overrides[provider + "/" + model] = {"reserveTokens": floor if provider == CLAUDE_PROVIDER else max(floor, ctx * (100 - at) // 100)}
     compaction["modelOverrides"] = overrides
     compaction["enabled"] = True  # auto-compaction explicit, not pi's implicit default
     doc["compaction"] = compaction
@@ -26562,6 +26576,7 @@ SANDBOX="false"
 EXPERTS="true"        # on by default (with subagents); EXPERTS=false or --no-experts turns the expert tool off
 CORE_MEMORY="true"    # on by default; CORE_MEMORY=false or --no-core-memory turns the memory tool off
 CORE_MEMORY_HEADLINES="3"   # the newest project entries a session starts with in its prompt (0..5)
+COMPACT_AT="80"       # % of the context window at which pi compacts (50..95); earlier when a full reply would not fit after it
 SESSIONS="true"       # on by default; SESSIONS=false or --no-sessions turns the message tool and /sessions off
 ABOUT="true"          # on by default: a prompt that asks about lets-code gets the facts; ABOUT=false or --no-about leaves only /about
 TERMUX=""; REA=""     # no longer switches: read only to migrate TERMUX=true / REA=true (see lc_migrate_expert_switches)
@@ -26621,6 +26636,9 @@ SUBAGENT_TIMEOUT="${LETS_CODE_SUBAGENT_TIMEOUT:-${SUBAGENT_TIMEOUT}}"
 EXPERTS="${LETS_CODE_EXPERTS:-${EXPERTS}}"
 CORE_MEMORY="${LETS_CODE_CORE_MEMORY:-${CORE_MEMORY}}"
 CORE_MEMORY_HEADLINES="${LETS_CODE_CORE_MEMORY_HEADLINES:-${CORE_MEMORY_HEADLINES}}"
+COMPACT_AT="${LETS_CODE_COMPACT_AT:-${COMPACT_AT}}"
+case "${COMPACT_AT}" in ''|*[!0-9]*) log_error "COMPACT_AT must be a percentage, 50 to 95, got: ${COMPACT_AT}"; exit 1 ;; esac
+{ [ "${COMPACT_AT}" -ge 50 ] && [ "${COMPACT_AT}" -le 95 ]; } || { log_error "COMPACT_AT must be 50 to 95, got: ${COMPACT_AT}"; exit 1; }
 SESSIONS="${LETS_CODE_SESSIONS:-${SESSIONS}}"
 ABOUT="${LETS_CODE_ABOUT:-${ABOUT}}"
 CLAUDE_CODE="${LETS_CODE_CLAUDE_CODE:-${CLAUDE_CODE}}"

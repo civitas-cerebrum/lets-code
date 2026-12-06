@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- compaction of the self-hosted model starts at 80 % of its context window
+  (`COMPACT_AT`, 50 to 95; Claude is unchanged),
+  earlier only where a full reply would not fit after that point; it
+  started where the reply budget ran out (about 87 % on a 509k window)
 - experts hand back output that builds and runs: their task says to build
   or run what they made and report it, and a run whose last change to a
   runnable file has no command after it gets one more turn to do so

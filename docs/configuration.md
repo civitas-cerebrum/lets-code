@@ -62,6 +62,7 @@ Every key has an environment override, `LETS_CODE_<KEY>`, which wins.
 | `TOKEN` | API key. Any value works for a server without auth. |
 | `CA_PATH` | Root CA for an https endpoint with a private CA (exported as `NODE_EXTRA_CA_CERTS`). |
 | `MODEL`, `CONTEXT`, `OUTPUT_CAP`, `API` | Pins; empty means discovered or default. |
+| `COMPACT_AT` | The share of the self-hosted model's context window, in %, at which pi compacts the conversation (default 80; 50 to 95; Claude keeps its own point). Where a full reply would not fit after that point (a large output cap in a small window), it compacts earlier, so no request is refused for its size. |
 | `VISION`, `REASONING` | `true`/`false` pins; empty means probed at launch. |
 | `THINKING` | Startup thinking level. Setup suggests one from the context window. |
 | `GIT_GUARD`, `AGENT_GUARD`, `GROUNDING` | `false` turns a guard off. |

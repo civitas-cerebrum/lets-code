@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - compaction of the self-hosted model starts at 80 % of its context window
   (`COMPACT_AT`, 50 to 95; Claude is unchanged),

@@ -1,6 +1,6 @@
 {
   "name": "@civitas-cerebrum/lets-code",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Channels the full potential of small self-hosted models into reliable, refined results: the pi coding agent on your own model, with experts, guards and a memory.",
   "license": "MIT",
   "repository": {

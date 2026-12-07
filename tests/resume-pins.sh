@@ -41,6 +41,7 @@ cat > "${d}/bin/pi" <<'SH'
 #!/bin/sh
 if [ "${1:-}" = "--help" ]; then echo "  --print, -p   Non-interactive mode"; exit 0; fi
 echo "model=${LETS_CODE_PIN_MODEL:-} thinking=${LETS_CODE_PIN_THINKING:-} mode=${LETS_CODE_PIN_MODE:-}" > "${PI_RECORD}"
+echo "launch=${LETS_CODE_LAUNCH_MODEL:-} args=$*" > "${PI_RECORD}.args"
 SH
 chmod +x "${d}/bin/pi"
 
@@ -68,4 +69,15 @@ check "--mandate plan: the mode pinned" "$(launch -c --mandate plan)" "model= th
 check "--orchestration: the mode pinned" "$(launch -c --orchestration)" "model= thinking= mode=1"
 check "--mandate alone (no mode named): not pinned" "$(launch -c --mandate)" "model= thinking= mode="
 check "an outer session's pins: not inherited" "$(LETS_CODE_PIN_MODEL=1 LETS_CODE_PIN_THINKING=max LETS_CODE_PIN_MODE=1 launch -c)" "model= thinking= mode="
+# a resume with no --model: pi gets no --provider/--model (it opens the
+# session with its own), and the launch's model is named for the fallback
+args() { launch "$@" >/dev/null; cat "${d}/record.args"; }
+check "-c: no --model to pi, the launch's named" "$(args -c)" "launch=lets-code/served-a args=-c -p hi"
+check "-r: the same" "$(args -r)" "launch=lets-code/served-a args=-r -p hi"
+check "--session <file>: the same" "$(args --session x.jsonl)" "launch=lets-code/served-a args=--session x.jsonl -p hi"
+check "-c --model: pi gets the flag's model" "$(args -c --model served-b)" "launch= args=--provider lets-code --model served-b -c -p hi"
+check "no resume: pi gets the launch's model, as before" "$(args)" "launch= args=--provider lets-code --model served-a -p hi"
+check "an outer session's launch model: not inherited" "$(LETS_CODE_LAUNCH_MODEL=x/y args)" "launch= args=--provider lets-code --model served-a -p hi"
+args -c >/dev/null; check "the banner says a resume takes the session's own model" "$(grep -c "resuming: the session's own model if it has one" "${d}/err")" "1"
+args >/dev/null; check "not without a resume" "$(grep -c "resuming:" "${d}/err")" "0"
 exit "${fail}"

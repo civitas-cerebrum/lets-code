@@ -113,7 +113,12 @@ for it) is not forced: the session goes on with the launch's model and
 says so. A mode this launch does not have (orchestration with the experts
 off, a role of yours from another project) is not forced either: the
 session starts in the launch's mode, with a note. With `--no-mandate`
-there is no mode at all, whatever the session had.
+there is no mode at all, whatever the session had. Without a UI (`-p`,
+`--mode json`), a session left in orchestration starts in the launch's
+mode: orchestration there would push on to a factory run no one asked for.
+`--orchestration` on the command line still starts it; plan, which only
+reads, comes back as usual. The launch line names the launch's model; a
+resumed session on another model says so when it opens.
 
 What does not come back: "Allow for this session" answers (they end with
 the process), and subagents that were running (their reports stay in the

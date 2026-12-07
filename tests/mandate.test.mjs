@@ -1020,8 +1020,31 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	// a mode this launch does not have (orchestration needs the experts): said, unrestricted
 	delete process.env.LETS_CODE_ORCHESTRATOR_ON;
 	const n = await load({}, { tools, file: F, branch: fileOf(a) }); await n.start(d, { reason: "startup" });
-	t("resume: a mode this launch lacks: unrestricted, with a note", [await write(n), n.notices.some((m) => /was in orchestration mode, which this launch does not have/.test(m))], [undefined, true]);
+	t("resume: a mode this launch lacks: unrestricted, with a note", [await write(n), n.notices.some((m) => /was in orchestration mode, which this launch does not have; it starts with no mode$/.test(m))], [undefined, true]);
+	t("resume: a mode this launch lacks: the session's mode is not written over", records(n), []);
 	process.env.LETS_CODE_ORCHESTRATOR_ON = "1";
+	// no UI (print, JSON mode): orchestration is not taken up (its go-nudge would
+	// start a factory run no one asked for), nor written over; plan is taken up
+	const errs = [], realErr = console.error; console.error = (m) => errs.push(String(m));
+	try {
+		const p0 = await load({}, { tools, ui: false, file: F, branch: fileOf(a) }); await p0.start(d, { reason: "startup" });
+		t("resume: no UI: orchestration not taken up, unrestricted", [await write(p0), modes(p0).at(-1)?.role], [undefined, undefined]);
+		t("resume: no UI: said on stderr", errs.some((m) => /was in orchestration mode; without a UI it starts with no mode \(--orchestration starts it in orchestration\)/.test(m)), true);
+		const ev = { message: { role: "assistant", stopReason: "stop", content: [{ type: "text", text: "plan mode? no, yolo" }] } };
+		t("resume: no UI: no go-nudge after a turn", await p0.handlers.turn_end(ev), undefined);
+		t("resume: no UI: the session's orchestration not written over", records(p0), []);
+		await p0.commands.plan.handler("", p0.ctx(d));
+		t("resume: no UI: a real change of mode is written", records(p0).at(-1)?.mode, "plan");
+		const p1 = await load({}, { tools, ui: false, file: F, branch: fileOf(a, b) }); await p1.start(d, { reason: "startup" });
+		t("resume: no UI: plan (read-only) taken up", [modes(p1).at(-1)?.role, p1.tools().includes("write")], ["plan", false]);
+		process.env.LETS_CODE_MANDATE_ON = "1"; delete process.env.LETS_CODE_PLAN_ON;
+		const p2 = await load({ LETS_CODE_MODE: "orchestration", LETS_CODE_PIN_MODE: "1" }, { tools, ui: false, file: F, branch: fileOf(a) }); await p2.start(d, { reason: "startup" });
+		t("resume: no UI: --orchestration on the command line starts it", modes(p2).at(-1)?.role, "orchestration");
+		delete process.env.LETS_CODE_PIN_MODE;
+		const p3 = await load({ LETS_CODE_MODE: "ask" }, { tools, ui: false, file: F, branch: fileOf(a) }); await p3.start(d, { reason: "startup" });
+		t("resume: no UI, mandate on: the launch's mode, said", [modes(p3).at(-1)?.role, errs.some((m) => /without a UI it starts in ask mode/.test(m))], ["ask", true]);
+		delete process.env.LETS_CODE_MANDATE_ON; delete process.env.LETS_CODE_PIN_MODE; process.env.LETS_CODE_PLAN_ON = "1";
+	} finally { console.error = realErr; }
 	// view copies and subagents: no record read or written
 	const copy = join(agentDir, "lets-code-runs", "s9", "r9.view.jsonl");
 	const v = await load({}, { tools, file: copy, branch: fileOf(a) }); await v.start(d, { reason: "startup" });

@@ -1535,35 +1535,59 @@ export function ownSelection(branch: any[]): { provider?: string; modelId?: stri
 // a subagent's session, or the subagent view's copy of it: the view's to set
 const RUN_SESSION = /[\\/]lets-code-runs[\\/][^\\/]+[\\/][^\\/]+\.(pi|view)\.jsonl$/;
 // At startup too, for a session resumed at launch (-c, -r, --session,
-// --session-id): lets-code starts pi with the launch's --model, which beat the
-// session's own. A model or level named on this command line wins
-// (LETS_CODE_PIN_MODEL, LETS_CODE_PIN_THINKING, set by the launcher); the
-// config's do not. A new session (no messages yet) is left to the launch.
+// --session-id). There the launcher leaves the model to the session (no
+// --model to pi; LETS_CODE_LAUNCH_MODEL names the launch's), so pi opens it
+// with its own model and level and nothing is written; where pi cannot (the
+// model is gone, or has no key now), it is the launch's model, with a note. A
+// model or level named on this command line wins (LETS_CODE_PIN_MODEL,
+// LETS_CODE_PIN_THINKING, set by the launcher); the config's do not.
+const sameModel = (m: any, provider?: string, id?: string) => !!m && m.provider === provider && m.id === id;
+const windowText = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1000)}k`);
 export async function restoreSelection(pi: any, e: any, ctx: any): Promise<void> {
 	const startup = e?.reason === "startup";
 	if (!startup && e?.reason !== "resume" && e?.reason !== "fork") return;   // /new: the launch's; /reload keeps the session
 	const sm = ctx?.sessionManager;
 	if (RUN_SESSION.test(String(sm?.getSessionFile?.() ?? ""))) return;
+	if (startup && Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0) return;
+	const say = (msg: string, kind: string) => { if (ctx?.hasUI && ctx.ui?.notify) ctx.ui.notify(msg, kind); else if (startup) console.error(msg); };
+	const lm = startup ? String(process.env.LETS_CODE_LAUNCH_MODEL ?? "") : "", cut = lm.indexOf("/");
+	const launch = cut > 0 ? { provider: lm.slice(0, cut), id: lm.slice(cut + 1) } : undefined;
+	const toLaunch = async () => {
+		const m = launch && ctx?.modelRegistry?.find?.(launch.provider, launch.id);
+		if (m) { try { await pi.setModel(m); } catch { /* pi's pick stays */ } }
+	};
 	const branch: any[] = sm?.getBranch?.() ?? [];
-	if (startup && (Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0 || !branch.some((x) => x?.type === "message"))) return;
+	if (startup && !branch.some((x) => x?.type === "message")) {
+		// a new session (--session naming a new file): the launch's model, as always
+		if (launch && !sameModel(ctx?.model, launch.provider, launch.id)) await toLaunch();
+		return;
+	}
 	const own = ownSelection(branch);
 	const pinModel = startup && process.env.LETS_CODE_PIN_MODEL === "1";
 	const level = (startup && process.env.LETS_CODE_PIN_THINKING) || own.level;
 	const now = ctx?.model;
-	const differs = !!own.modelId && !(now?.provider === own.provider && now?.id === own.modelId);
-	// the command line's model: written to the session as its model from here
-	// (pi does not write a --model it opened a session with), so a later -c keeps it
-	if (pinModel && differs && now) { try { await pi.setModel(now); } catch { /* not written: the launch's still runs */ } }
-	if (!pinModel && differs) {
+	const differs = !!own.modelId && !sameModel(now, own.provider, own.modelId);
+	if (pinModel) {
+		// the command line's model: written to the session as its model from here
+		// (pi does not write a --model it opened a session with), so a later -c keeps it
+		if (differs && now) { try { await pi.setModel(now); } catch { /* not written: the launch's still runs */ } }
+	} else if (launch) {
+		// pi opened it with its own model: nothing to do (and nothing written twice)
+		if (differs || !own.modelId) {
+			if (own.modelId) say(`lets-code: this session's model ${own.provider}/${own.modelId} is not available now (not served, or no key for it); going on with ${launch.provider}/${launch.id} (/model picks another)`, "warning");
+			if (!sameModel(ctx?.model, launch.provider, launch.id)) await toLaunch();
+		}
+	} else if (differs) {
 		const m = ctx?.modelRegistry?.find?.(own.provider, own.modelId);
 		let ok = false;
 		if (m) { try { ok = (await pi.setModel(m)) !== false; } catch { /* no key for it now */ } }
-		if (!ok) {
-			const msg = `lets-code: this session's model ${own.provider}/${own.modelId} is ${m ? "not usable now (no key for it)" : "not available now"}; going on with ${now?.provider ?? "?"}/${now?.id ?? "?"} (/model picks another)`;
-			if (ctx?.hasUI && ctx.ui?.notify) ctx.ui.notify(msg, "warning"); else if (startup) console.error(msg);
-		}
+		if (!ok) say(`lets-code: this session's model ${own.provider}/${own.modelId} is ${m ? "not usable now (no key for it)" : "not available now"}; going on with ${now?.provider ?? "?"}/${now?.id ?? "?"} (/model picks another)`, "warning");
 	}
 	if (level && pi.getThinkingLevel?.() !== level) { try { pi.setThinkingLevel?.(level); } catch { /* the level stays */ } }
+	// the launch's banner named the launch's model: say which one this session runs on
+	const fin = ctx?.model;
+	if (launch && fin && !sameModel(fin, launch.provider, launch.id))
+		say(`lets-code: this session's own model: ${fin.provider}/${fin.id}${Number(fin.contextWindow) > 0 ? `, ${windowText(Number(fin.contextWindow))} context` : ""} (not the launch's ${launch.id})`, "info");
 }
 
 export default async function (pi: ExtensionAPI) {
@@ -7924,12 +7948,14 @@ export default function (pi: ExtensionAPI) {
 	let key = "";
 	// writes: this session's file takes the mode (not a view's copy, not a
 	// subagent's); written: the record it holds last ("" none)
-	let writes = false, written = "";
+	// holding: the session's mode was not taken up (see reload): the launch's
+	// mode is not written over it, so a later resume still finds it
+	let writes = false, written = "", holding = false;
 	const record = () => JSON.stringify({ on, mode: roleName, before, planFrom });
 	const keep = () => {
 		if (key) kept.byFile.set(key, { on, roleName, before, planFrom, allowed: allowedForSession });   // "": no file, no id: not kept
 		// a session never put in a mode gets no record: it is the launch's, as before
-		if (!writes || record() === written || (!written && !on)) return;
+		if (!writes || holding || record() === written || (!written && !on)) return;
 		try { (pi as any).appendEntry?.(MODE_ENTRY, { on, mode: roleName, before, planFrom }); written = record(); } catch { /* never fatal */ }
 	};
 
@@ -7985,11 +8011,18 @@ export default function (pi: ExtensionAPI) {
 			warn(ctx, `mandate: ${(e as Error).message} — using built-in roles`); manifest = BUILTIN;
 		}
 		if (saved && !restored) {
-			if (ACTIVE ? !!manifest.roles[saved.mode] : known(saved.mode)) {
+			const launch = ACTIVE ? `in ${process.env.LETS_CODE_ROLE || process.env.LETS_CODE_MODE || manifest.default || "auto"} mode` : "with no mode";
+			// orchestration without a UI (print or JSON mode) would be nudged to
+			// start a factory run no one asked for: only a mode named on the
+			// command line (--orchestration) starts it there. Plan, read-only, is taken up
+			if (saved.mode === "orchestration" && ctx && !ctx.hasUI) {
+				holding = true; log("resume-held", { mode: saved.mode, why: "no-ui" });
+				console.error(`lets-code: this session was in orchestration mode; without a UI it starts ${launch} (--orchestration starts it in orchestration)`);
+			} else if (ACTIVE ? !!manifest.roles[saved.mode] : known(saved.mode)) {
 				({ on, before, planFrom } = saved); roleName = saved.mode; restored = true;
 				log("resumed", { mode: saved.mode });
 				if (ctx?.hasUI) ctx.ui.notify(`mode: ${saved.mode} (this session's mode)`, "info");
-			} else warn(ctx, `mandate: this session was in ${saved.mode} mode, which this launch does not have; it starts in ${ACTIVE ? process.env.LETS_CODE_ROLE || process.env.LETS_CODE_MODE || manifest.default || "auto" : "yolo"}`);
+			} else { holding = true; warn(ctx, `mandate: this session was in ${saved.mode} mode, which this launch does not have; it starts ${launch}`); }
 		}
 		if (!ACTIVE) { if (on) apply(ctx, roleName); return; }
 		apply(ctx, restored ? roleName : process.env.LETS_CODE_ROLE || process.env.LETS_CODE_MODE || manifest.default || "auto");
@@ -8071,7 +8104,11 @@ export default function (pi: ExtensionAPI) {
 		try { saved = writes ? savedMode(ctx.sessionManager?.getBranch?.() ?? []) : undefined; } catch { /* none */ }
 		written = saved ? JSON.stringify({ on: saved.on, mode: saved.mode, before: saved.before, planFrom: saved.planFrom }) : "";
 		const pinned = e?.reason === "startup" && process.env.LETS_CODE_PIN_MODE === "1";
+		holding = false;
 		reload(ctx, !!k, !k && !pinned && saved?.on ? saved : undefined);
+		// held: the launch's state counts as written; a real change of mode
+		// from here is written over the session's
+		if (holding) { written = record(); holding = false; }
 	});
 	// no project_trust handler: pi (1.0) fires it while it is still deciding, as a vote that must
 	// return {trusted}, not as news of a decision; session_start above reloads with the decided trust
@@ -27424,18 +27461,26 @@ unset LETS_CODE_MANDATE_ON LETS_CODE_ORCHESTRATOR_ON LETS_CODE_PLAN_ON LETS_CODE
 # extensions read them from the session file). A flag on this command line
 # wins over the session's; the config, presets and LETS_CODE_* settings are
 # defaults and do not. LETS_CODE_PIN_*: what this command line named.
-unset LETS_CODE_PIN_MODEL LETS_CODE_PIN_THINKING LETS_CODE_PIN_MODE
+# A resume with no --model: pi is started without --provider/--model, so it
+# opens the session with the session's own model and level (and writes
+# nothing); LETS_CODE_LAUNCH_MODEL names the launch's model, which the index
+# extension falls back to (with a note) when the session's is gone, and
+# gives a new session (--session naming a new file).
+unset LETS_CODE_PIN_MODEL LETS_CODE_PIN_THINKING LETS_CODE_PIN_MODE LETS_CODE_LAUNCH_MODEL
 [ -z "${MODEL_OVERRIDE}" ] || export LETS_CODE_PIN_MODEL=1
 [ -z "${THINKING_OVERRIDE}" ] || export LETS_CODE_PIN_THINKING="${THINKING}"
+LC_RESUME=false
 lc_i=0
-for lc_a in "${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}"; do   # pi's own --thinking <level>
+for lc_a in "${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}"; do
     lc_i=$((lc_i + 1))
     case "${lc_a}" in
-        --thinking=?*) export LETS_CODE_PIN_THINKING="${lc_a#--thinking=}" ;;
+        --thinking=?*) export LETS_CODE_PIN_THINKING="${lc_a#--thinking=}" ;;   # pi's own --thinking <level>
         --thinking) [ -z "${PASSTHROUGH[${lc_i}]:-}" ] || export LETS_CODE_PIN_THINKING="${PASSTHROUGH[${lc_i}]}" ;;
+        -c|--continue|-r|--resume|--session|--session=?*|--session-id|--session-id=?*) LC_RESUME=true ;;
     esac
 done
 unset lc_i lc_a
+[ "${LC_RESUME}" = true ] && [ -z "${MODEL_OVERRIDE}" ] && export LETS_CODE_LAUNCH_MODEL="${PROVIDER_ID}/${MODEL}"
 [ "${MODE_FLAG}" != true ] || export LETS_CODE_PIN_MODE=1
 FEAT_DESC=""
 # footer: minimal by default; METRICS=true starts with the full one. The
@@ -27728,6 +27773,8 @@ banner() {
     [ -z "${PRESET}" ] || [ ! -f "${PRESET_DIR}/${PRESET}" ] || preset="  (preset ${PRESET})"
     line1="${MODEL}${auto}${MODEL_REAL:+ (${MODEL_REAL})} @ ${host}${preset}"
     line2="${ctx} context · ${think}${extras}"
+    # a resume: pi takes the session's own model, which may not be this one
+    [ -z "${LETS_CODE_LAUNCH_MODEL:-}" ] || line2="${line2} · resuming: the session's own model if it has one"
     if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != dumb ]; then
         b=$'\033[1m'; d=$'\033[2m'; r=$'\033[0m'
         # the lets-code theme's magenta: the color of the high thinking level
@@ -27815,6 +27862,8 @@ if on_windows; then
 fi
 if [ ${#PASSTHROUGH[@]} -eq 0 ]; then
     mem_guard_exec pi --provider "${PROVIDER_ID}" --model "${MODEL}"
+elif [ -n "${LETS_CODE_LAUNCH_MODEL:-}" ]; then   # a resume: the session's own model (see above)
+    mem_guard_exec pi "${PASSTHROUGH[@]}"
 else
     mem_guard_exec pi --provider "${PROVIDER_ID}" --model "${MODEL}" "${PASSTHROUGH[@]}"
 fi

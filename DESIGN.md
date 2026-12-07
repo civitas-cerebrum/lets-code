@@ -694,7 +694,16 @@ keeps it, retried every second) and the layout allows in place, it sends
 `/subagents back` with `view.reopen` set to the run, and the main
 session's `session_start` shows that run in place again (the module is
 loaded anew on a switch, so the session that opens does it, not the
-closure that asked) before `flushPending` sends the report. From a
+closure that asked); the report goes out from the switch's
+`withSession`, which pi calls once every `session_start` handler has been
+awaited, so another module's setup of the session (the model and thinking
+level put back, #132) comes first; `flushPending` sends nothing while our
+own switch is under way (`reg.switching`). If the switch back never comes
+(5 s), `waking` and `reopen` are dropped and the report asks again. What
+in place sets aside on pi's containers is kept on the registry, so a
+`/reload` there (the module loaded again) puts it back and shows the run
+in place again. In place, Esc with the child at rest and the main session
+working is still eaten, with a note on how to stop the main session. From a
 switched copy, picking another run goes the same way: back to the main
 session, that run in place. The tradeoff: the in-place view is lets-code's
 drawing of the run (the `Transcript` of pi's components), not pi's own

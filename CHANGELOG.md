@@ -9,6 +9,12 @@
   says `main session working`; after a command that needs the run's own
   session opened (`/copy`, `/export`, `/model`, ...), such a report takes
   the TUI back to the main session, the run still shown in place
+- a session switch no longer ends pi now and then: the tab title's late
+  write (1.5 s after a session starts) used the replaced session's ctx,
+  which pi makes throw (`This extension ctx is stale`); it is cancelled when
+  the session ends and can no longer throw
+- `/reload` while a subagent is shown in place keeps it on screen, and back
+  in the main session pi's queued messages and status lines show again
 
 ## 0.1.1
 

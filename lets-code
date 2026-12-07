@@ -2193,14 +2193,16 @@ export default function (pi: ExtensionAPI) {
 			} catch {}
 			return "";
 		};
+		// all of it in try: pi makes a ctx throw on any use once its session is
+		// replaced (a switch, /new, /reload), and an uncaught throw from a timer ends pi
 		const apply = () => {
-			const c = tctx;
-			if (!on || !c?.hasUI || typeof c?.ui?.setTitle !== "function") return;
-			let folder = "";
-			try { folder = String(c.sessionManager?.getCwd?.() ?? c.cwd ?? process.cwd()).replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? ""; } catch {}
 			try {
+				const c = tctx;
+				if (!on || !c?.hasUI || typeof c?.ui?.setTitle !== "function") return;
+				let folder = "";
+				try { folder = String(c.sessionManager?.getCwd?.() ?? c.cwd ?? process.cwd()).replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? ""; } catch {}
 				c.ui.setTitle(tabTitle({ name: c.sessionManager?.getSessionName?.(), prompt, folder, busy, withFolder: process.env.TERM_PROGRAM !== "Apple_Terminal" }));
-			} catch {}
+			} catch { /* a stale ctx: the next session's module writes the title */ }
 		};
 		// pi writes its own title when it starts and when the session is renamed: ours goes after it
 		const soon = () => { apply(); if (again !== undefined) clearTimeout(again); again = setTimeout(apply, 1500); (again as { unref?: () => void }).unref?.(); };
@@ -2210,6 +2212,8 @@ export default function (pi: ExtensionAPI) {
 		pi.on("turn_end", () => { apply(); });
 		pi.on("agent_end", () => { busy = false; apply(); });
 		pi.on("agent_settled", () => { busy = false; soon(); });
+		// the session goes (a switch loads this module again): its late title write goes with it
+		pi.on("session_shutdown", () => { if (again !== undefined) clearTimeout(again); again = undefined; tctx = undefined; });
 	}
 	let full = process.env.LETS_CODE_METRICS_ON === "1";
 	let sentAt: number | undefined, firstAt: number | undefined, chars = 0;
@@ -2370,6 +2374,8 @@ export default function (pi: ExtensionAPI) {
 		if (take(ctx)) ui!.ui.setFooter?.(footer);
 	});
 	pi.on("session_shutdown", (event) => {
+		stop();   // the spinner's timer: this module is loaded again for the next session
+		if (runTimer !== undefined) { clearInterval(runTimer); runTimer = undefined; }
 		if (!sessionLogged || sessionAt === undefined) return;
 		// a prompt still open: cut short, unless its last response had finished the turn
 		endPrompt(sentAt !== undefined || stopReason === "" || stopReason === "toolUse" ? "aborted" : stopReason);
@@ -9604,7 +9610,8 @@ export function detachable(signal: AbortSignal | undefined, callId: string, work
 // screen in place, and session_start sends them then.
 export function flushPending(): void {
 	const reg = registry() as Reg, vs = viewState(reg);
-	if (!reg.pending?.length || !reg.pi || !vs.current) return;
+	// mid-switch (ours): the session's start is not done yet; withSession sends them (see switchTo)
+	if (!reg.pending?.length || !reg.pi || !vs.current || reg.switching) return;
 	if (isChildSession(vs.current)) { if (reg.pending.some((p) => p.home === vs.home && !p.quiet)) reg.wake?.(); return; }   // a quiet one starts no turn: it waits
 	const mine = reg.pending.filter((p) => p.home === vs.current);
 	if (!mine.length) return;
@@ -9796,8 +9803,10 @@ function setupSessions(pi: ExtensionAPI) {
 	// with pi's components where pi's chat container is, the part on its way
 	// in the live widget; the main session's pending and status lines are set
 	// aside. Back puts pi's own containers back, with whatever the turn did.
-	// pi's containers back as they were (their own render; the chat where it was)
-	const hidden = new WeakMap<object, { own: boolean; render: any }>();
+	// pi's containers back as they were (their own render; the chat where it was).
+	// What was set aside is kept on the registry: /reload loads this module
+	// again while a run is shown in place, and the new one puts it back
+	const hidden: WeakMap<object, { own: boolean; render: any }> = ((reg as any).hidden ??= new WeakMap());
 	const putBack = (p: { chat: any; pending: any; status: any }) => {
 		for (const c of [p.pending, p.status]) {
 			const h = c && hidden.get(c);
@@ -9873,7 +9882,8 @@ function setupSessions(pi: ExtensionAPI) {
 		if (!editorFocused()) { if (!wakeTimer) { wakeTimer = setTimeout(() => { wakeTimer = undefined; flushPending(); }, 1000); (wakeTimer as any).unref?.(); } return; }
 		vs.waking = true; vs.reopen = vs.viewing;
 		command("back");
-		setTimeout(() => { if (isChildSession(vs.current)) vs.waking = false; }, 5000).unref?.();   // a switch that never came: the next report tries again
+		// a switch that never came: nothing kept for it, and the report tries again
+		setTimeout(() => { if (!vs.waking || !isChildSession(vs.current)) return; vs.waking = false; vs.reopen = undefined; flushPending(); }, 5000).unref?.();
 	};
 	// the main session's turn, also while a child is shown in place (the status says so there)
 	pi.on("agent_start", () => { if (!isChildSession(vs.current)) { vs.mainBusy = true; lastStatus = undefined; status(); } });
@@ -9922,7 +9932,9 @@ function setupSessions(pi: ExtensionAPI) {
 	pi.on("session_start", async (_e: any, ctx: any) => {
 		reg.pi = pi;
 		if (isTui(ctx)) reg.ui = ctx.ui;
-		if (vs.inplace) { putBack(vs.inplace); vs.inplace = undefined; }
+		// shown in place at a /reload (the one way this session starts again
+		// with it so: /new, /resume and /fork leave it first): the run stays on screen
+		if (vs.inplace) { const was = vs.inplace.run; putBack(vs.inplace); vs.inplace = undefined; if (_e?.reason === "reload") vs.reopen ??= was; }
 		vs.mainBusy = false;
 		const sm = ctx?.sessionManager;
 		const file = String(sm?.getSessionFile?.() ?? "");
@@ -9976,8 +9988,11 @@ function setupSessions(pi: ExtensionAPI) {
 						if (viewed()?.outside) return outsideKey(data);
 						if (action(data, "app.interrupt")) {
 							const r = viewed();
-							// in place, Esc never reaches pi: it would stop the main session's turn
-							if (r?.status !== "running") return vs.inplace ? { consume: true } : undefined;
+							// in place, Esc never reaches pi: it would stop the main session's turn (said, when one runs)
+							if (r?.status !== "running") {
+								if (vs.inplace && vs.mainBusy) notify(`${r?.agent ?? "The subagent"} is not running; Esc here never stops the main session's turn: alt+s, ◂ main, then Esc.`);
+								return vs.inplace ? { consume: true } : undefined;
+							}
 							childOf(r).abort(true);   // as Esc in the main session: no message, the turn shows as aborted
 							return { consume: true };
 						}
@@ -10075,7 +10090,7 @@ function setupSessions(pi: ExtensionAPI) {
 		}
 		if (!isChildSession(file)) { vs.reopen = undefined; vs.waking = false; }
 		status();
-		if (!isChildSession(file)) setTimeout(flushPending, 50);
+		if (!isChildSession(file) && !reg.switching) setTimeout(flushPending, 50);   // our own switch sends them from withSession (see switchTo)
 	});
 	// /new in a child's session starts a new main session, as in the main
 	// session; /fork and /clone (and /tree's branching) would fork the copy
@@ -10204,7 +10219,10 @@ function setupSessions(pi: ExtensionAPI) {
 		if (typeof ctx?.switchSession !== "function") { notify("Switching needs the /subagents command.", "warning"); return false; }
 		reg.switching = true;
 		try {
-			const r = await ctx.switchSession(file, { withSession: async (n: any) => { reg.switching = false; await then?.(n); } });
+			// pi calls withSession once every session_start handler is done (each awaited in
+			// turn), so the main session's reports go out after the other modules have set it up
+			// (its model and thinking level put back, #132), not on a timer that could beat them
+			const r = await ctx.switchSession(file, { withSession: async (n: any) => { reg.switching = false; await then?.(n); if (!isChildSession(file)) flushPending(); } });
 			if (r?.cancelled) { notify("Switch cancelled.", "warning"); return false; }
 			return true;
 		} catch (e) {

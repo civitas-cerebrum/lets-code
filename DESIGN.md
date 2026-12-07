@@ -448,8 +448,10 @@ and reports a failure that survives three different fixes.
 file (`--session`, created empty and 0600 first; pi writes its header into
 an empty file) under `lets-code-runs/<session>/`, outside pi's session
 store, so `/resume` and `-c` never list it. The footer navigator and
-`/subagents <n|name>` switch the TUI into it with the command ctx's
-`switchSession`, as `/resume` does, so pi itself draws it. The navigator
+`/subagents <n|name>` show it in place (below: the main session stays
+loaded); the commands that read or change the open session, and a pi
+whose layout is not the expected one, switch the TUI into it with the
+command ctx's `switchSession`, as `/resume` does, so pi itself draws it. The navigator
 is the footer list (a block the footer module draws, or a widget below
 the editor without it): `◂ main` and the runs. A terminal input hook
 (`onTerminalInput`) gives it the keys on ↓ when pi's editor has its cursor
@@ -602,7 +604,7 @@ skips its thinking-level reset and the Claude Code adapter its
 SessionStart/SessionEnd hooks for such a switch. When a turn the user
 started in a child ends, its reply goes to the main session as a custom
 message (one line of where it comes from, then the reply) with
-`triggerTurn: false`, held while another session is open: the model there
+`triggerTurn: false`, held while a switched copy is open: the model there
 is informed without a turn of its own.
 
 Detaching: `switchSession` tears the current session down first, which
@@ -613,8 +615,8 @@ detach: its work keeps its own signal, the tool returns a short note at
 once (that note is the only text this feature ever puts in context, and
 only when the user switches mid-call), and when the runs end their report
 is sent to the session the call came from with `pi.sendMessage(...,
-{ triggerTurn: true, deliverAs: "followUp" })`, held while another
-session is open. A plain abort (Esc) still stops the children.
+{ triggerTurn: true, deliverAs: "followUp" })` (see below for a switched
+copy). A plain abort (Esc) still stops the children.
 `detachable(..., after)` also detaches once `after` ms have passed
 (`backgroundAfter`: the call's `wait` or `LETS_CODE_SUBAGENT_WAIT`, default
 0), in the interactive main session only (`isTui`, depth 0): there a call
@@ -670,10 +672,43 @@ it for the main session; a slash text (a prompt template or skill) is pi's
 to submit and is marked there, and the `input` hook in place takes only
 that marked text; everything else is the main session's. The child's
 queue as drawn follows its own pi's `queue_update` events (by text match
-on `message_end` as a fallback). When the main session is
-idle the switch is the real one as before (no turn to abort). If pi's
-layout is not as expected the switch is deferred with a note (the last
-resort).
+on `message_end` as a fallback).
+
+The main session idle, the child is shown in place too (#133). A real
+switch then would abort nothing, but `teardownCurrent` disposes the main
+session's `AgentSession` and pi holds one at a time, so until the user
+came back nothing could run it: a background call's report, a near-limit
+note (`Pending`, see `flushPending`) and a message to the session's inbox
+(the sessions module's `st.held`) all waited, and an orchestrator waiting
+on a subagent stalled while the user watched that subagent. In place the
+main session stays loaded, so `flushPending` sends a report at once and it
+starts the turn as a follow-up, the run still on screen; the status adds
+`main session working` from `agent_start` to `agent_settled`. The real
+switch is left for what needs the session open in pi: the held commands
+(`/subagents refresh`, the main session idle) and a pi whose layout is not
+the expected one (the last resort; while the main session works that is
+deferred with a note). In such a switched copy, a waiting report that
+starts a turn (not a quiet continuation reply), or a message in the inbox,
+calls `reg.wake`: when pi's editor has the focus (a selector or dialog
+keeps it, retried every second) and the layout allows in place, it sends
+`/subagents back` with `view.reopen` set to the run, and the main
+session's `session_start` shows that run in place again (the module is
+loaded anew on a switch, so the session that opens does it, not the
+closure that asked); the report goes out from the switch's
+`withSession`, which pi calls once every `session_start` handler has been
+awaited, so another module's setup of the session (the model and thinking
+level put back, #132) comes first; `flushPending` sends nothing while our
+own switch is under way (`reg.switching`). If the switch back never comes
+(5 s), `waking` and `reopen` are dropped and the report asks again. What
+in place sets aside on pi's containers is kept on the registry, so a
+`/reload` there (the module loaded again) puts it back and shows the run
+in place again. In place, Esc with the child at rest and the main session
+working is still eaten, with a note on how to stop the main session. From a
+switched copy, picking another run goes the same way: back to the main
+session, that run in place. The tradeoff: the in-place view is lets-code's
+drawing of the run (the `Transcript` of pi's components), not pi's own
+session view, and the commands that act on the open session cost a real
+switch, after which a report takes the screen back to the main session.
 
 The registry lives on `globalThis`, so the copies of `subagents.ts` that
 the experts and Claude Code modules import share it, and a switch or

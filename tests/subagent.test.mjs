@@ -1026,7 +1026,7 @@ async function load(env = {}) {
 	reg().tui = tui;
 	const switched = [];
 	let idle = false;
-	const ctx = () => ({ hasUI: true, ui, isIdle: () => idle, hasPendingMessages: () => false, switchSession: async (file, o) => { switched.push(file); await h.handlers.session_start({ reason: "resume" }, { hasUI: true, ui, sessionManager: sm(file, "x", []) }); await o?.withSession?.({}); return { cancelled: false }; } });
+	const ctx = () => ({ hasUI: true, ui, isIdle: () => idle, hasPendingMessages: () => false, switchSession: async (file, o) => { switched.push(file); await h.handlers.session_start({ reason: "resume" }, { hasUI: true, ui, sessionManager: sm(file, mod.isChildSession(file) ? "x" : "sess-i", []) }); await o?.withSession?.({}); return { cancelled: false }; } });
 	// the main session's turn runs (a subagent call of its own, as pi runs a tool)
 	h.handlers.agent_start?.({});
 	const call = h.tool.execute("call-i", { agent: "worker", task: "hang in place" }, undefined, undefined, { cwd: work, isProjectTrusted: true });
@@ -1042,6 +1042,7 @@ async function load(env = {}) {
 	t("in place: Esc with the child working stops the child, consumed", [termHandler("\x1b")?.consume], [true]);
 	await wait(() => r.status === "aborted");
 	t("in place: Esc at rest is consumed too (pi would stop the main session's turn)", [r.status, termHandler("\x1b")?.consume], ["aborted", true]);
+	t("#135 in place: that Esc, the main session working, says how to stop the main session", /never stops the main session's turn: alt\+s, ◂ main, then Esc/.test(notes.at(-1)?.[1] ?? ""), true);
 	t("navigator in place: alt+s, ↓, Esc out of the list: only the list", [termHandler("\x1bs")?.consume, termHandler("\x1b[B")?.consume, termHandler("\x1b")?.consume, reg().view.nav, reg().view.inplace?.run], [true, true, true, false, r.id]);
 	// ! and commands that would act on the main session
 	const pid = mod.childOf(r).proc?.pid;
@@ -1104,11 +1105,79 @@ async function load(env = {}) {
 	t("back from in place: the main session's level untouched", [globalThis.__piLevel, reg().view.mainLevel], ["minimal", undefined]);
 	globalThis.__piLevel = undefined;
 	t("back: the editor's keys are pi's again", termHandler("\x1b"), undefined);
-	// once the main session is idle, the switch is a real one again
+	// #133: the main session idle too, the child is shown in place: a switch
+	// would unload the main session, and a report arriving meanwhile would wait
+	// until the user came back instead of starting the orchestrator's turn
 	h.handlers.agent_settled?.({}); idle = true;
-	await h.commands.subagents.handler(`id:${r.id}`, ctx());
-	t("main idle: a real switch into the child's session", [switched.length, mod.isChildSession(switched[0] ?? ""), reg().view.inplace], [1, true, undefined]);
+	const reports = () => h.sent.filter(([m]) => m?.customType === "lets-code-subagents" && String(m.content).startsWith(mod.DELIVER_HEAD));
+	const tuiCtx = { cwd: work, isProjectTrusted: true, hasUI: true, ui };
+	const rp0 = reports().length;
+	await h.tool.execute("call-bg1", { agent: "scout", task: "stream while watched" }, undefined, undefined, tuiCtx);
+	let b1; await wait(() => (b1 = reg().runs.find((x) => x.task === "stream while watched")) && b1.events.length > 1 && existsSync(b1.sessionFile));
+	await h.commands.subagents.handler(`id:${b1.id}`, ctx());
+	t("#133 main idle: the run shown in place, no switch", [switched.length, reg().view.inplace?.run, reg().view.current], [0, b1.id, home]);
+	await wait(() => b1.status !== "running" && reports().length > rp0);
+	t("#133 watching a run: its report reaches the main session at once and starts its turn", [b1.status, reports().length - rp0, reports().at(-1)?.[1], (reg().pending ?? []).length], ["done", 1, { triggerTurn: true, deliverAs: "followUp" }, 0]);
+	t("#133 the run stays on screen while the main session takes it", [reg().view.inplace?.run, switched.length], [b1.id, 0]);
+	// the main session's turn it started: said in the status, the run still on screen
+	const sts = []; const ui0 = ui.setStatus; ui.setStatus = (k, v) => sts.push([k, v]);
+	h.handlers.agent_start?.({});
+	t("#133 in place: the status says the main session is working", /main session working/.test(sts.filter(([k]) => k === "subagents").at(-1)?.[1] ?? ""), true);
+	h.handlers.agent_settled?.({});
+	t("#133 in place: and no more once its turn has ended", /main session working/.test(sts.filter(([k]) => k === "subagents").at(-1)?.[1] ?? ""), false);
+	ui.setStatus = ui0;
+	// a command that reads the open session switches into the run's copy (the main session idle);
+	// a report arriving there (a background call the main session made before) takes the TUI back to it, the run shown in place
+	await h.tool.execute("call-bg2", { agent: "scout", task: "hang until stopped" }, undefined, undefined, tuiCtx);
+	let b2; await wait(() => (b2 = reg().runs.find((x) => x.task === "hang until stopped")) && b2.events.length > 1);
+	editor = "/session"; const uh0 = h.userSent.length;
+	t("#133 a held command: run in the child's own session", [termHandler("\r")?.consume, h.userSent.slice(uh0).map(([m]) => m)], [true, ["/subagents refresh"]]);
+	await h.commands.subagents.handler("refresh", ctx());
+	t("#133 the held command: a real switch into the run's copy", [switched.length, mod.isChildSession(switched.at(-1) ?? ""), reg().view.inplace], [1, true, undefined]);
+	editor = "";
+	const rp1 = reports().length, uh1 = h.userSent.length;
+	reg().stops.get(b2.id)?.();   // it ends while the copy is open
+	await wait(() => h.userSent.length > uh1);
+	t("#133 switched copy: a report to start a turn asks for the main session back", [h.userSent.slice(uh1).map(([m]) => m), reports().length - rp1, reg().view.reopen], [["/subagents back"], 0, b1.id]);
+	// another module's session_start after ours takes a while (#132 puts the model back with an
+	// awaited setModel): the report goes out only once pi is done with session_start (withSession)
+	let modelSet = 0; const sentAtSwitch = []; const sentLen = () => reports().length;
+	const slowCtx = { ...ctx(), switchSession: async (file, o) => { switched.push(file); await h.handlers.session_start({ reason: "resume" }, { hasUI: true, ui, sessionManager: sm(file, mod.isChildSession(file) ? "x" : "sess-i", []) }); await new Promise((r) => setTimeout(r, 200)); sentAtSwitch.push(sentLen()); modelSet = Date.now(); await o?.withSession?.({}); return { cancelled: false }; } };
+	await h.commands.subagents.handler("back", slowCtx);
+	await wait(() => reports().length > rp1);
+	t("#135 the report waits for every session_start handler (none sent before withSession)", [sentAtSwitch, modelSet > 0], [[rp1], true]);
+	t("#133 back for it: the main session open, the run in place, the report delivered", [switched.at(-1), reg().view.inplace?.run, reports().length - rp1, reports().at(-1)?.[1], reg().view.reopen, reg().view.waking], [home, b1.id, 1, { triggerTurn: true, deliverAs: "followUp" }, undefined, false]);
+	// a quiet one (a turn the user started in the child) starts no turn: it waits, the copy stays
+	editor = "/session"; termHandler("\r"); await h.commands.subagents.handler("refresh", ctx()); editor = "";
+	const uh2 = h.userSent.length, n2 = switched.length;
+	reg().pending = [...(reg().pending ?? []), { home, text: "a quiet reply", isError: false, quiet: true }];
+	mod.flushPending();
+	t("#133 switched copy: a quiet reply does not take the TUI back", [h.userSent.length - uh2, switched.length - n2, reg().pending.length], [0, 0, 1]);
+	// a selector or dialog open in the copy keeps it; the report waits for the editor
+	tui.focusedComponent = { name: "a selector" };
+	reg().pending.push({ home, text: "a report", isError: false });
+	mod.flushPending();
+	t("#133 switched copy, a selector open: nothing taken back yet", h.userSent.length - uh2, 0);
+	tui.focusedComponent = ed;
+	await wait(() => h.userSent.length > uh2, 2500);
+	t("#133 the editor has the keys again: the main session asked back", h.userSent.slice(uh2).map(([m]) => m), ["/subagents back"]);
+	// that back never comes (the command lost): after 5 s nothing is kept for it and the report asks again
+	await wait(() => h.userSent.length > uh2 + 1, 6500);
+	t("#135 a switch back that never came: asked again", [h.userSent.slice(uh2).map(([m]) => m), reg().view.waking, reg().view.reopen], [["/subagents back", "/subagents back"], true, b1.id]);
 	await h.commands.subagents.handler("back", ctx());
+	await wait(() => !(reg().pending ?? []).length);
+	t("#133 back: both delivered (the quiet one without a turn)", [(reg().pending ?? []).length, h.sent.filter(([m]) => m?.content === "a quiet reply").map(([, o]) => o), reg().view.inplace?.run], [0, [{ triggerTurn: false }], b1.id]);
+	await h.commands.subagents.handler("back", ctx());
+	// /reload while a run is shown in place: the module loads again; the run stays on screen,
+	// and back puts pi's pending and status lines back (what was set aside is on the registry)
+	await h.commands.subagents.handler(`id:${b1.id}`, ctx());
+	t("#135 in place before /reload: pi's pending and status set aside", [reg().view.inplace?.run, pending.render(70), statusC.render(70)], [b1.id, [], []]);
+	await h.handlers.session_shutdown({ reason: "reload" });
+	const hr = await load({});
+	await hr.handlers.session_start({ reason: "reload" }, { hasUI: true, ui, sessionManager: sm(home, "sess-i", []) });
+	t("#135 /reload in place: the run still shown in place", [reg().view.inplace?.run, doc.children[2] !== chat, pending.render(70)], [b1.id, true, []]);
+	await hr.commands.subagents.handler("back", ctx());
+	t("#135 back after /reload: pi's chat, pending and status lines draw again", [doc.children[2] === chat, pending.render(70), statusC.render(70), reg().view.inplace], [true, ["main pending"], ["main status"], undefined]);
 	t("held commands: the list", ["/copy", "/export x.html", "/tree", "/thinking", "/fork"].every((c) => mod.IN_PLACE_DEFER.test(c)) && !mod.IN_PLACE_DEFER.test("/compact") && !mod.IN_PLACE_DEFER.test("/copyright"), true);
 	mod.childOf(r).abort?.(true);
 	await h.handlers.session_shutdown({ reason: "quit" });

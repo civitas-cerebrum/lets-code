@@ -204,6 +204,30 @@ try {
 		t("tab title: off, in a subagent, without a screen: pi's stays", [off.titles.length, sub.titles.length, noui.titles.length], [0, 0, 0]);
 		for (const k of ["LETS_CODE_TAB_TITLE", "LETS_CODE_SUBAGENT_DEPTH", "TERM_PROGRAM"]) delete process.env[k];
 	}
+	{
+		// the title's late write (1.5 s after session_start) outlives a session switch, and pi
+		// makes the replaced session's ctx throw on any use: that throw from a timer ended pi
+		for (const k of ["LETS_CODE_TAB_TITLE", "LETS_CODE_SUBAGENT_DEPTH", "TERM_PROGRAM"]) delete process.env[k];
+		process.env.LETS_CODE_METRICS_ON = "0";
+		const errs = [], onErr = (e) => errs.push(String(e?.message ?? e));
+		process.on("uncaughtException", onErr);
+		const mk = () => {
+			const hs = {}, titles = []; let stale = false;
+			x.mod.default({ on(ev, h) { (hs[ev] ??= []).push(h); }, registerCommand() {}, getThinkingLevel: () => "medium" });
+			const real = { hasUI: true, cwd: "/w/app", ui: { setTitle: (s) => titles.push(s), setFooter() {}, setStatus() {}, notify() {} },
+				sessionManager: { getEntries: () => [], getCwd: () => "/w/app", getSessionName: () => undefined }, getContextUsage: () => ({}), model: { id: "m", provider: "lets-code" } };
+			const ctx = new Proxy(real, { get(o, k) { if (stale) throw new Error("This extension ctx is stale after session replacement or reload."); return o[k]; } });
+			const ev = async (n, e = {}) => { for (const h of hs[n] ?? []) await h(e, ctx); };
+			return { titles, ev, goStale: () => { stale = true; } };
+		};
+		const a = mk(), b = mk();
+		await a.ev("session_start"); a.goStale();   // replaced without its shutdown reaching this module
+		await b.ev("session_start"); const nb = b.titles.length; await b.ev("session_shutdown"); b.goStale();
+		await new Promise((r) => setTimeout(r, 1800));
+		process.off("uncaughtException", onErr);
+		t("tab title: a stale ctx at the late write does not end pi", errs, []);
+		t("tab title: the session's shutdown cancels its late write", b.titles.length, nb);
+	}
 	t("full: nothing streamed", x.foot()[1].endsWith(" · 40.0 tok/s · TTFT 1.0s · ~0 out"), true);
 
 	// learned characters per token: 90 tokens for 320 characters

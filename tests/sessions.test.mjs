@@ -233,14 +233,19 @@ const D = await load({ pid: pidD, name: "other-repo" }); await D.start({ cwd: re
 
 // --- the main session showing a subagent's own session: messages wait
 {
+	let woke = 0;
+	(globalThis[Symbol.for("lets-code.subagent-runs")] ??= {}).wake = () => { woke++; };
 	await C.start({ cwd: wt, file: join(agentDir, "lets-code-runs", "x", "r2.view.jsonl"), id: "child-view" });
 	t("held: the entry keeps the main session", JSON.parse(readFileSync(join(dir, `${pidC}.json`), "utf8")).piSessionId, `sess-${pidC}`);
 	const n0 = C.sent.length;
 	const r = await A.send({ to: "wt-session", text: "wait for me", wait: 0.3 });
 	has("held: queued", textOf(r), "queued: wt-session");
 	t("held: nothing shown", C.sent.length, n0);
+	// #133: the subagents module is asked to take the TUI back to the main session, which takes it then
+	t("held: a waiting message asks for the main session back", await until(() => woke > 0), true);
 	await C.start({ cwd: wt });
 	t("held: shown back in the main session", await until(() => C.sent.length === n0 + 1), true);
+	delete globalThis[Symbol.for("lets-code.subagent-runs")].wake;
 }
 
 // --- the list: the tool's action and /sessions

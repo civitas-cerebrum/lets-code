@@ -7585,6 +7585,8 @@ export const TASK_SIZE_ORCHESTRATION = "Task size: before you start, judge the r
 export const SIZE_OFFER = "This request looks medium or large (a long spec, many rules, or an app or system to build).";
 export const SIZE_NUDGE = "lets-code: this request looks medium or large (a long spec, or many rules) and no mode was asked for. Ask for plan mode first with the mode tool; if the task really is small, write again and it goes through.";
 export const ORCHESTRATE_STAGES = "Orchestrate it in stages (recommended)";
+// orchestration entered for a large request: the stage plan is the default
+export const STAGED_HINT = " This request was judged large: send it to software-factory as brief stages (a stage plan: the goal, ## Contract, ## Stage 1 to ## Stage N: Integration), not as one ticket, unless it really is one unit of work.";
 // what lets-code does with a large request (LARGE_TASKS, env LETS_CODE_LARGE_TASKS):
 // suggest (the default: offer orchestration or plan mode), orchestrate (switch
 // to orchestration at once, with a notice) or off (no offer, no hold-back)
@@ -7594,25 +7596,46 @@ export function readLargeTasks(): "suggest" | "orchestrate" | "off" {
 }
 // A short request can be a large one ("build a snake game with levels and a
 // settings panel, piece by piece"): a verb of building with a product noun
-// close after it, plus one more sign (built in stages or from scratch, or
-// three or more parts named). A question, or a fix or typo, is not.
-const BUILD = /\b(build|create|make|design|develop|implement|write|code|scaffold)\s+(?:(?!(?:for|to|in|of|on|at|from|about|why|how)\b)[\w'-]+\s+){0,4}?(apps?|applications?|games?|systems?|websites?|sites?|services?|platforms?|engines?|backends?|front-?ends?|apis?|servers?|clis?|bots?|dashboards?|editors?|compilers?|interpreters?|simulators?|clones?|tools?|libraries|library|frameworks?|projects?|programs?|software|extensions?|plugins?|pipelines?)\b/i;
-const STAGED = /\b(piece by piece|stage by stage|part by part|component by component|module by module|in (?:\w+ )?(?:stages|phases|parts|pieces|milestones)|from scratch|end[- ]to[- ]end|full[- ]stack)\b/i;
+// close after it, and one more sign: built in stages, step by step or from
+// scratch; three or more parts named (after "with", "that", "including" or a
+// colon); or a new thing of its own that is large by nature ("build a snake
+// game", "write a pacman clone"). Not large: a question (but "can you build
+// ...?" asks for one), a fix or a typo, "make the tool ..." (a change to what
+// is there), "end to end tests".
+const VERB = "(?:build|create|make|design|develop|implement|write|code|scaffold|set\\s+up|want|need)";
+const NOT_GAP = "(?!(?:for|to|in|of|on|at|from|about|why|how|test|tests|unit)\\b)";
+const STRONG = "(?:apps?|applications?|games?|systems?|websites?|platforms?|engines?|compilers?|interpreters?|simulators?|clones?|dashboards?|microservices?|trackers?)";
+const WEAK = "(?:sites?|services?|backends?|front-?ends?|apis?|servers?|clis?|bots?|editors?|tools?|libraries|library|frameworks?|projects?|programs?|software|extensions?|plugins?|pipelines?|boards?|tracers?|renderers?)";
+// a noun that names a part of a product, not one ("a game mode", "app.py")
+const NOT_PART = "(?!\\.\\w|\\s+(?:modes?|loops?|logic|state|settings|screens?|menus?|buttons?|config|files?|pages?|panels?|tests?|methods?)\\b)";
+const BUILD = new RegExp(`\\b${VERB}\\s+(?:${NOT_GAP}[\\w'-]+\\s+){0,5}?(?:${STRONG}|${WEAK})\\b${NOT_PART}`, "i");
+const NEW_STRONG = new RegExp(`\\b${VERB}\\s+(?:me\\s+|us\\s+)?(?:a|an)\\s+(?:${NOT_GAP}[\\w'-]+\\s+){0,4}?${STRONG}\\b${NOT_PART}`, "i");
+const CHANGE = /^make\s+(?:the|this|that|its|our|my|it)\b/i;
+const STAGED = /\b(p(?:ie|ei)ce by p(?:ie|ei)ce|(stage|step|part|component|module|level|feature|layer|screen) by \2|in (?:\w+ )?(?:stages|phases|parts|pieces|milestones)|from scratch|end[- ]to[- ]end(?![- ]tests?\b)|full[- ]stack)\b/i;
 const QUESTION = /^\s*(what|why|how|when|where|who|which|is|are|does|do|did|can|could|should|would|explain|describe)\b|\?\s*$/i;
+const ASKS = /^\s*(?:(?:can|could|would|will)\s+you\s+(?:please\s+)?(?:build|create|make|design|develop|implement|write|code|scaffold)\b|i\s+(?:want|need)\b)/i;
 const SMALL = /\b(typo|fix|bug|rename|bump|tweak|one[- ]line|small change|docstring|lint)\b/i;
-// the parts named after "with": "a score board, levels and a settings panel" is 3
-const parts = (t: string): number => { const m = /\bwith\s+([^.;\n]*)/i.exec(t); return m ? 1 + (m[1].match(/,|\band\b|\bplus\b/gi)?.length ?? 0) : 0; };
+// the parts named: "with a score board, levels and a settings panel" is 3
+const parts = (t: string): number => { const m = /(?:\b(?:with|that|which|including|featuring)|:)\s+([^.;\n]*)/i.exec(t); return m ? 1 + (m[1].match(/,|\band\b|\bplus\b/gi)?.length ?? 0) : 0; };
+const builds = (t: string): boolean => { const m = BUILD.exec(t); return !!m && !CHANGE.test(m[0]) && !(QUESTION.test(t) && !ASKS.test(t)); };
 export function largeIntent(text: string): boolean {
 	const t = String(text ?? "").trim();
-	if (!t || QUESTION.test(t) || !BUILD.test(t)) return false;
+	if (!t || !builds(t)) return false;
 	if (STAGED.test(t)) return true;
-	return !SMALL.test(t) && parts(t) >= 3;
+	return !SMALL.test(t) && (NEW_STRONG.test(t) || parts(t) >= 3);
 }
+const long = (t: string) => t.length >= 1400 || t.split("\n").filter((l) => /^\s*([-*•]|\d+[.)])\s+\S/.test(l)).length >= 8;
 // a long request, or one with many rules (about 1400 characters, or 8 list
 // lines), or a short one that asks to build something large
 export function looksLarge(text: string): boolean {
 	const t = String(text ?? "");
-	return t.length >= 1400 || t.split("\n").filter((l) => /^\s*([-*\u2022]|\d+[.)])\s+\S/.test(l)).length >= 8 || largeIntent(t);
+	return long(t) || largeIntent(t);
+}
+// the strong signs only (a long spec, or building in stages): enough to switch
+// with no one to ask (LARGE_TASKS=orchestrate without a UI)
+export function clearlyLarge(text: string): boolean {
+	const t = String(text ?? "").trim();
+	return long(t) || (builds(t) && STAGED.test(t));
 }
 export const GO_TEXT = "[lets-code] No one can answer in this session: do not wait for approval. Go on with what you proposed now: start the software-factory run.";
 const PROTECTED = [".git/", ".env", ".env.*", "*.pem", "*.key", "id_rsa", "id_ed25519"];
@@ -8030,7 +8053,9 @@ export default function (pi: ExtensionAPI) {
 		return (b ? ` Your replies are cut at about ${b.write} lines: keep each ticket and decision short, and point at files instead of pasting them.` : "")
 			+ (ui ? "" : " No one can be asked in this session: agree the ticket yourself from the request (the request word for word, plus your decisions), and decide what you would ask about.");
 	};
-	const promptOf = (name: string) => (manifest.roles[name]?.prompt ?? "") + (name === "plan" && canOrchestrate() ? PLAN_FOR_ORCHESTRATION + sized() : "") + (name === "orchestration" ? orchestrating() : "");
+	// orchestration entered for a large task (the offer, or the switch): it is built in stages
+	let stagedHint = false;
+	const promptOf = (name: string) => (manifest.roles[name]?.prompt ?? "") + (name === "plan" && canOrchestrate() ? PLAN_FOR_ORCHESTRATION + sized() : "") + (name === "orchestration" ? orchestrating() + (stagedHint ? STAGED_HINT : "") : "");
 	// restored: the session's own mode, taken up again (not the launch's);
 	// saved: the mode its file holds, taken up when this launch has it
 	function reload(ctx: ExtensionContext | undefined, restored = false, saved?: SavedMode) {
@@ -8079,7 +8104,7 @@ export default function (pi: ExtensionAPI) {
 		return true;
 	}
 	function leave(ctx: ExtensionContext | undefined): void {
-		const back = backFrom(before, "orchestration"); before = ""; goTo(ctx, back);
+		const back = backFrom(before, "orchestration"); before = ""; stagedHint = false; goTo(ctx, back);
 	}
 	// into plan mode, and back to the mode it was entered from
 	function enterPlan(ctx: ExtensionContext | undefined): void {
@@ -8169,16 +8194,20 @@ export default function (pi: ExtensionAPI) {
 			requestLarge = looksLarge(event.prompt); modeAsked = false;
 			// with a UI the user is offered the switch: the model, nudged, could
 			// still judge a large request small and go ahead (seen in a trigger check)
-			// LARGE_TASKS=orchestrate: where orchestration is there, into it at once (with or without a UI)
-			if (requestLarge && sizeApplies() && largeTasks === "orchestrate" && canOrchestrate()) {
-				modeAsked = true; log("size-switch", { to: "orchestration" });
-				orchestrate(ctx, "a large task; LARGE_TASKS=orchestrate");
+			// LARGE_TASKS=orchestrate: where orchestration is there, into it at once; with no
+			// one to ask (a script, -p) only on a strong sign (a long spec, or building in
+			// stages), with a line on stderr: a false positive there starts a factory run
+			const hasUI = !!ctx?.hasUI;
+			if (requestLarge && sizeApplies() && largeTasks === "orchestrate" && canOrchestrate() && (hasUI || clearlyLarge(event.prompt))) {
+				modeAsked = true; log("size-switch", { to: "orchestration", ui: hasUI });
+				orchestrate(ctx, "a large task; LARGE_TASKS=orchestrate"); stagedHint = true;
+				if (!hasUI) process.stderr.write("lets-code: a large task: switched to orchestration (LARGE_TASKS=orchestrate); it builds in stages through the software factory\n");
 			} else if (requestLarge && sizeApplies() && largeTasks !== "off" && ctx?.hasUI && typeof ctx?.ui?.select === "function" && (PLAN || ACTIVE)) {
 				const plan = `Plan it first${canOrchestrate() ? ", then carry it out by orchestration" : ""}`, go = `Go ahead in ${current()} mode`;
 				const pick = await ctx.ui.select(SIZE_OFFER, [...(canOrchestrate() ? [ORCHESTRATE_STAGES] : []), plan, go]);
 				modeAsked = true;   // the user decided: no hold-back on the first write
 				log("size-offer", { pick: pick === ORCHESTRATE_STAGES ? "orchestration" : pick === plan ? "plan" : "go" });
-				if (pick === ORCHESTRATE_STAGES) orchestrate(ctx, "a large task, built in stages");
+				if (pick === ORCHESTRATE_STAGES) { orchestrate(ctx, "a large task, built in stages"); stagedHint = true; }
 				else if (pick === plan) { enterPlan(ctx); ctx.ui.notify("mode: plan", "info"); }
 			}
 		}
@@ -11622,7 +11651,12 @@ const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 // the suite into its timeout, before and after alike (a model wrote "Serve
 // statically, e.g. `python3 -m http.server 8080` ...; tests via `node --test`",
 // and the first span was taken). The test command is a test runner's.
-export const SERVER = /(\bhttp\.server\b|\bSimpleHTTPServer\b|^(npx\s+(-y\s+)?)?(serve|http-server|live-server|browser-sync)\b|\b(npm|pnpm|yarn|bun)\s+(run\s+)?(start|dev|serve|preview|watch)\b|^(npx\s+)?vite(\s+(dev|serve|preview))?(\s+-|\s*$)|\bflask\s+run\b|\bmanage\.py\s+runserver\b|\b(uvicorn|gunicorn|nodemon)\b|\brails\s+s(erver)?\b|\bnext\s+(dev|start)\b|\bphp\s+-S\b|\b(jekyll|hugo)\s+serve|\bdocker(-|\s+)compose\s+up\b|\s--watch\b|\s&\s*$)/i;
+// Each simple command (split at &&, ||, ; and |) is judged by its program
+// and subcommand, never by words in its arguments (`pytest -k "not
+// uvicorn"` runs tests); a script name counts whole (`npm run start:test`
+// is a test script), watchers count wherever their flag is.
+const SERVER_CMD = /^(?:\S+=\S*\s+)*(?:(?:python[\d.]*|py)\s+-m\s+(?:http\.server|SimpleHTTPServer)(?:\s|$)|(?:npx\s+(?:-y\s+)?)?(?:serve|http-server|live-server|browser-sync)(?:\s|$)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:start|dev|serve|preview)(?:\s|$)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?[\w:.-]*watch[\w:.-]*(?:\s|$)|(?:npx\s+)?vite(?:\s+(?:dev|serve|preview))?(?:\s+-.*)?$|flask\s+run(?:\s|$)|python[\d.]*\s+manage\.py\s+runserver(?:\s|$)|(?:uvicorn|gunicorn|nodemon)(?:\s|$)|(?:bin\/)?rails\s+s(?:erver)?(?:\s|$)|(?:npx\s+)?next\s+(?:dev|start)(?:\s|$)|php\s+-S\s|(?:bundle\s+exec\s+)?jekyll\s+serve|hugo\s+server|docker(?:-|\s+)compose\s+up(?:\s|$))/i;
+export const SERVER = { test: (cmd: string): boolean => /\s--watch(?:All)?\b|\s&\s*$/.test(` ${cmd}`) || cmd.split(/&&|\|\||;|\|/).some((c) => SERVER_CMD.test(c.trim())) };
 export const TEST_RUNNER = /(\btest(s|ing)?\b|\bpytest\b|\bunittest\b|\bjest\b|\bvitest\b|\bmocha\b|\bava\b|\brspec\b|\bphpunit\b|\bctest\b|\bbats\b|\btox\b|\bnox\b|\bcheck\b|--test\b|_test\.|\.test\.|\bspec\b)/i;
 // test: the test command (how_to_run): a server is never taken for it, a
 // test runner goes first, and one that names only a server is refused
@@ -11855,12 +11889,12 @@ export function report(L: Ledger, forModel = false): string {
 // small model need not keep the protocol in mind: the plan is checked when
 // given (a broken one is refused, with the format), and the order, the
 // carry-over and the progress are the engine's.
-export interface StagePart { title: string; body: string; status: "pending" | "running" | "done" | "stopped"; run?: string; commit?: string; summary?: string }
+export interface StagePart { title: string; body: string; status: "pending" | "running" | "done" | "stopped"; run?: string; commit?: string; summary?: string; unreviewed?: boolean; accepted?: boolean; error?: string }
 export interface Stages {
 	v: 1; id: string; created: number; updated: number;
 	repo: string; branch: string; head: string;    // head: the commit the next stage starts from
 	goal: string; contract: string; plan: string; stages: StagePart[]; current: number;
-	status: "running" | "done" | "stopped"; note: string;
+	status: "running" | "waiting" | "done" | "stopped"; note: string;   // waiting: a stage committed unreviewed, for a decision
 	howToRun: string; start: string; constraints: string;
 }
 export const MAX_STAGES = 12;
@@ -11897,7 +11931,14 @@ export function saveStages(S: Stages, root = factoryRoot(), now = Date.now()): v
 export function loadStages(id: string, root = factoryRoot()): Stages | null {
 	try { const S = JSON.parse(readFileSync(join(root, id, "stages.json"), "utf8")); return S && S.v === 1 ? S : null; } catch { return null; }
 }
-const stageLine = (p: StagePart, i: number) => `Stage ${i + 1}, ${p.title}: ${p.status}${p.run ? ` (run ${p.run})` : ""}${p.commit ? `, commit ${p.commit.slice(0, 10)}` : ""}`;
+export function listStages(root = factoryRoot()): Stages[] {
+	let ids: string[] = []; try { ids = readdirSync(root).filter((d) => d.startsWith("stages-")); } catch { return []; }
+	return ids.map((id) => loadStages(id, root)).filter((S): S is Stages => !!S).sort((a, b) => b.created - a.created);
+}
+export const UNREVIEWED = "UNREVIEWED: committed from a blocked run, its later checks not run";
+const stageLine = (p: StagePart, i: number) => `Stage ${i + 1}, ${p.title}: ${p.status}${p.unreviewed ? ` (${UNREVIEWED})` : ""}${p.run ? ` (run ${p.run})` : ""}${p.commit ? `, commit ${p.commit.slice(0, 10)}` : ""}${p.error ? ` (could not start: ${short(p.error, 160)})` : ""}`;
+// the lines that head a stage ("## Stage 2: Levels"): a ticket with two or more is a stage plan
+export const stageHeadings = (text: string): number => (text || "").split(/\r?\n/).filter((l) => /^#{1,4}\s*(?:\*\*)?(?:stage|phase)\s*\d+/i.test(l.trim())).length;
 // STAGES.md: the progress, then the plan as agreed
 export function stagesDoc(S: Stages): string {
 	return `# Stage plan\n\nThe software factory builds these stages in order, one run each, each on the commits of the ones before (stage plan ${S.id}). It keeps the progress below up to date.\n\n## Progress\n${S.stages.map((p, i) => `- [${p.status === "done" ? "x" : " "}] ${stageLine(p, i)}${p.summary ? `\n  delivered: ${p.summary}` : ""}`).join("\n")}\n\n## Plan\n\n${S.plan.trim()}\n`;
@@ -11905,7 +11946,7 @@ export function stagesDoc(S: Stages): string {
 // a stage's ticket: its part of the plan, the contract, the goal, and what came before
 export function stageTicket(S: Stages, i: number): string {
 	const p = S.stages[i];
-	const before = S.stages.slice(0, i).map((q, j) => `- Stage ${j + 1}, ${q.title}: ${q.summary || "done"}`).join("\n");
+	const before = S.stages.slice(0, i).map((q, j) => `- Stage ${j + 1}, ${q.title}${q.unreviewed ? ` (${UNREVIEWED}: check what you build on)` : ""}: ${q.summary || "done"}`).join("\n");
 	return [`# Stage ${i + 1} of ${S.stages.length}: ${p.title}`,
 		"One stage of a larger build. The stages are built in order, each on the commits of the ones before; STAGES.md at the repo's root has the whole plan and its progress. Build this stage only, so that the later stages can build on it.",
 		p.body,
@@ -11919,12 +11960,16 @@ async function noteStages(S: Stages, deps: Deps, root: string, what: string): Pr
 	const dir = join(root, S.id); const doc = join(dir, "STAGES.md"); writeFileSync(doc, stagesDoc(S), { mode: 0o600 });
 	const env = `GIT_INDEX_FILE=${sq(lcwPosix(join(dir, "index")))}`;
 	const git = async (cmd: string) => { const r = await deps.exec(cmd, S.repo); if (r.code !== 0) throw new Error(`STAGES.md could not be committed: ${short(r.out, 200)}`); return so(r).trim(); };
+	// the plan's branch checked out somewhere: moving it would leave that checkout behind its branch
+	const wt = so(await deps.exec(`git worktree list --porcelain`, S.repo)).split(/\r?\n\r?\n/).find((b) => b.split(/\r?\n/).includes(`branch refs/heads/${S.branch}`));
+	if (wt) throw new Error(`${S.branch} is checked out in ${wt.split(/\r?\n/)[0].replace(/^worktree /, "")}: the stage plan moves that branch, so switch that checkout to another branch first (git switch -), then resume ${S.id}; to look at the work, use git log or git show ${S.branch}`);
+	const old = so(await deps.exec(`git rev-parse -q --verify refs/heads/${S.branch}`, S.repo)).trim();
 	await git(`${env} ${GIT} read-tree ${S.head}`);
 	const blob = await git(`${GIT} hash-object -w ${sq(lcwPosix(doc))}`);
 	await git(`${env} ${GIT} update-index --add --cacheinfo 100644,${blob},STAGES.md`);
 	const tree = await git(`${env} ${GIT} write-tree`);
 	S.head = await git(`${GIT}${await ident(S.repo, deps)} commit-tree ${tree} -p ${S.head} -m ${sq(`stages: ${what}`)}`);
-	await git(`git update-ref refs/heads/${S.branch} ${S.head}`);
+	await git(`git update-ref refs/heads/${S.branch} ${S.head}${old ? ` ${old}` : ""}`);   // only from where it was
 }
 // what a committed stage delivered, for the stages after it: its files and the developer's report, short
 async function delivered(L: Ledger, deps: Deps): Promise<string> {
@@ -11934,11 +11979,17 @@ async function delivered(L: Ledger, deps: Deps): Promise<string> {
 }
 // From a stage's run as it came back (null: start the current stage): a run
 // done and committed starts the next stage on its commit; a waiting run
-// returns (its checkpoint is the caller's); a stopped or uncommitted one stops the plan.
-export async function stepStages(S: Stages, L: Ledger | null, deps: Deps, o: { root?: string; window?: number; outCap?: number } = {}): Promise<Ledger | null> {
-	const root = o.root ?? factoryRoot(); const now = deps.now ?? Date.now;
+// returns (its checkpoint is the caller's); a stopped or uncommitted one stops
+// the plan. A stage committed unreviewed (a blocked run taken to its final
+// approval) starts the next one only on a decision: go, or the user's yes
+// (ask, with a UI); else the plan waits. A stage that cannot start leaves no
+// run behind: resuming the plan starts it again.
+export interface StageOpts { root?: string; window?: number; outCap?: number; go?: boolean; ask?: (question: string) => Promise<boolean | null> }
+export async function stepStages(S: Stages, L: Ledger | null, deps: Deps, o: StageOpts = {}): Promise<Ledger | null> {
+	const root = o.root ?? factoryRoot(); const now = deps.now ?? Date.now; let go = !!o.go;
 	for (let guard = 0; guard <= MAX_STAGES; guard++) {
-		if (L) {
+		// the current stage's run as it came back (an older stage's run is recorded already)
+		if (L && S.stages[S.current]?.run === L.id) {
 			const p = S.stages[S.current];
 			if (L.status === "waiting" || L.status === "running") { p.status = "running"; S.status = "running"; S.note = ""; saveStages(S, root, now()); return L; }
 			if (L.status !== "done" || !L.commit) {
@@ -11947,20 +11998,51 @@ export async function stepStages(S: Stages, L: Ledger | null, deps: Deps, o: { r
 				saveStages(S, root, now()); return L;
 			}
 			p.status = "done"; p.commit = L.commit; p.summary = await delivered(L, deps); S.head = L.commit; S.current++;
+			if (L.unreviewed) p.unreviewed = true;
 			if (S.current >= S.stages.length) { await noteStages(S, deps, root, "every stage done"); S.status = "done"; S.note = ""; saveStages(S, root, now()); return L; }
 		}
-		const p = S.stages[S.current]; p.status = "running";
-		let id = newId(now()); for (let i = 0; i < 20 && existsSync(join(root, id)); i++) id = newId(now());
-		p.run = id;
-		await noteStages(S, deps, root, `stage ${S.current + 1} of ${S.stages.length} (${p.title}) starts`);
-		saveStages(S, root, now());
+		if (S.current >= S.stages.length) return L;
+		// the stage before was committed unreviewed: the next starts on it only on a decision
+		const prev = S.stages[S.current - 1];
+		if (prev?.unreviewed && !prev.accepted) {
+			const yes = go || (await o.ask?.(`Stage ${S.current} (${prev.title}) was committed unreviewed: its run was blocked and taken to the final approval, so its later checks did not run. Start stage ${S.current + 1} (${S.stages[S.current].title}) on it anyway?`));
+			if (yes === false) { S.status = "stopped"; S.note = `stopped after stage ${S.current}, committed unreviewed`; saveStages(S, root, now()); return L; }
+			if (yes !== true) {
+				S.status = "waiting"; S.note = `stage ${S.current} (${prev.title}) was committed unreviewed (its later checks did not run): stage ${S.current + 1} starts only on decision continue`;
+				await noteStages(S, deps, root, `stage ${S.current} committed unreviewed: waiting for a decision`); saveStages(S, root, now()); return L;
+			}
+			prev.accepted = true;
+		}
+		go = false;
+		const p = S.stages[S.current];
+		let id = newId(now());
+		for (let i = 0; i < 20 && (existsSync(join(root, id)) || (await deps.exec(`git rev-parse -q --verify refs/heads/pi/factory-${id}`, S.repo)).code === 0); i++) id = newId(now());
+		p.status = "running"; p.run = id; delete p.error; S.status = "running"; S.note = "";
 		deps.progress?.(`stages ${S.id}: stage ${S.current + 1} of ${S.stages.length}, ${p.title} (run ${id})`);
-		L = await startRun({ ticket: stageTicket(S, S.current), repo: S.repo, howToRun: S.howToRun, start: S.start, constraints: S.constraints, base: S.head, seq: S.id, id, root, window: o.window, outCap: o.outCap }, deps);
+		try {
+			await noteStages(S, deps, root, `stage ${S.current + 1} of ${S.stages.length} (${p.title}) starts`);
+			saveStages(S, root, now());
+			L = await startRun({ ticket: stageTicket(S, S.current), repo: S.repo, howToRun: S.howToRun, start: S.start, constraints: S.constraints, base: S.head, seq: S.id, id, root, window: o.window, outCap: o.outCap }, deps);
+		} catch (e) {
+			const msg = e instanceof Error ? e.message : String(e);
+			if (!loadLedger(id, root)) { p.status = "pending"; delete p.run; }
+			p.error = msg; S.status = "stopped"; S.note = `stage ${S.current + 1} could not start: ${short(msg, 300)}; resume ${S.id} starts it again`;
+			saveStages(S, root, now()); throw e;
+		}
 	}
 	return L;
 }
+// a stage plan resumed by its id: the decision it waits for (go), a stage
+// that did not start (started again), or its current run (resumed)
+export async function continueStages(S: Stages, deps: Deps, o: StageOpts = {}): Promise<Ledger | null> {
+	const root = o.root ?? factoryRoot();
+	if (S.status === "done" || (S.status === "waiting" && !o.go)) return null;
+	const p = S.stages[S.current]; const L0 = p?.run ? loadLedger(p.run, root) : null;
+	if (!L0) { if (p) { p.status = "pending"; delete p.run; } return stepStages(S, null, deps, { ...o, go: true }); }
+	return stepStages(S, L0.status === "done" ? L0 : await resumeRun(L0.id, deps, root), deps, o);
+}
 // a new stage plan: its branch from the repo's HEAD, then the first stage
-export async function startStages(o: { plan: string; repo: string; howToRun?: string; start?: string; constraints?: string; root?: string; window?: number; outCap?: number }, deps: Deps): Promise<{ S: Stages; L: Ledger | null }> {
+export async function startStages(o: { plan: string; repo: string; howToRun?: string; start?: string; constraints?: string } & StageOpts, deps: Deps): Promise<{ S: Stages; L: Ledger | null }> {
 	const parsed = parseStages(o.plan); if (typeof parsed === "string") throw new Error(`the stage plan ${parsed}`);
 	const now = (deps.now ?? Date.now)(); const root = o.root ?? factoryRoot();
 	await prepareRepo(resolve(o.repo), deps);
@@ -11977,14 +12059,19 @@ export async function startStages(o: { plan: string; repo: string; howToRun?: st
 	const L = await stepStages(S, null, deps, o);
 	return { S, L };
 }
-// what the caller is told: where the plan stands, every stage, and the current run's report
-export function stagesReport(S: Stages, L: Ledger | null): string {
+// what the caller is told: where the plan stands, every stage, and the current
+// run's report; for the orchestrator (forModel) the calls that go on, for the user /factory
+export function stagesReport(S: Stages, L: Ledger | null, forModel = true): string {
 	const n = S.stages.length;
-	const head = S.status === "done" ? `stage plan ${S.id}: done, all ${n} stages committed on ${S.branch}`
+	const head = S.status === "done" ? `stage plan ${S.id}: done, all ${n} stages committed on ${S.branch}${S.stages.some((p) => p.unreviewed) ? ` (some ${UNREVIEWED.split(":")[0]})` : ""}`
 		: S.status === "stopped" ? `stage plan ${S.id}: stopped at stage ${S.current + 1} of ${n}${S.note ? ` (${S.note})` : ""}`
+		: S.status === "waiting" ? `stage plan ${S.id}: waiting for a decision: ${S.note}`
 		: `stage plan ${S.id}: stage ${S.current + 1} of ${n}, ${S.stages[S.current]?.title}`;
+	const call = (d: string) => (forModel ? `expert({action: "run", name: "software-factory", brief: {resume: "${S.id}", decision: "${d}"}})` : `/factory resume ${S.id}`);
 	const next = S.status === "done" ? `Each stage is one commit on ${S.branch}, with STAGES.md; pushing, merging or a PR is up to the user.`
-		: L ? `The current stage's run:\n${report(L, true)}` : "";
+		: S.status === "waiting" ? `Start the next stage on it only if that is acceptable (or after a review of that stage's commit): ${call("continue | stop")}.`
+		: L && S.stages[S.current]?.run === L.id ? `The current stage's run:\n${report(L, forModel)}`
+		: S.status === "stopped" ? `To go on: ${call("approve")}.` : "";
 	return [head, ...S.stages.map((p, i) => `- ${stageLine(p, i)}`), "", next].join("\n").trim();
 }
 // the software-factory expert's run, in the main session: the brief's ticket
@@ -12013,8 +12100,21 @@ export async function runExpert(brief: Record<string, unknown>, ctx: any, signal
 	// going on with a run: its checkpoint decided by the caller; a stage
 	// plan's id goes on with its current stage's run
 	let id = v("resume");
+	// plan: a stage plan to go on with itself (its decision after an unreviewed
+	// stage, or a stage that did not start); else its current run is resumed
+	let planOn: { S: Stages; go: boolean } | null = null;
 	const S0 = id && !loadLedger(id) ? loadStages(id) : null;
-	if (S0) { const run = S0.stages[S0.current]?.run; if (S0.status === "done" || !run) return { text: stagesReport(S0, null), isError: false }; id = run; }
+	if (S0) {
+		if (S0.status === "done") return { text: stagesReport(S0, null), isError: false };
+		const run = S0.stages[S0.current]?.run;
+		if (S0.status === "waiting") {
+			const d = v("decision").toLowerCase();
+			if (d === "stop") { S0.status = "stopped"; S0.note = `stopped after stage ${S0.current}, committed unreviewed`; saveStages(S0); return { text: stagesReport(S0, null), isError: false }; }
+			if (d !== "continue") return { text: `Nothing ran: the stage plan waits for decision continue or stop.\n\n${stagesReport(S0, null)}`, isError: true };
+			planOn = { S: S0, go: true }; id = "";
+		} else if (!run || !loadLedger(run)) { planOn = { S: S0, go: true }; id = ""; }
+		else id = run;
+	}
 	let decision: Decision | undefined;
 	if (id) {
 		const L0 = loadLedger(id); if (!L0) return { text: `Nothing ran: no factory run ${id}.`, isError: true };
@@ -12028,8 +12128,10 @@ export async function runExpert(brief: Record<string, unknown>, ctx: any, signal
 	}
 	const { ticket, howToRun, constraints } = ticketFrom(brief, cwd);
 	// a stage plan: its text, or a file holding it; checked before anything runs
-	let plan = id ? "" : v("stages");
+	let plan = id || planOn ? "" : v("stages");
 	if (plan && !plan.includes("\n") && plan.length < 500) { const f = resolve(cwd, lcwNative(plan)); try { if (statSync(f).isFile()) plan = readFileSync(f, "utf8"); } catch { /* the text itself */ } }
+	// a stage plan sent as the ticket (seen live): staged all the same
+	if (!plan && !id && !planOn && stageHeadings(ticket) >= 2) plan = ticket;
 	if (plan) {
 		for (;;) {
 			const p = parseStages(plan);
@@ -12042,13 +12144,16 @@ export async function runExpert(brief: Record<string, unknown>, ctx: any, signal
 			return { text: "Nothing ran: the user did not approve the stage plan. Ask the user what to change.", isError: true };
 		}
 	}
-	if (!id && !plan && !ticket.trim()) return { text: "Nothing ran: the brief needs the ticket (its text, or the path of a file holding it), a stage plan (stages), or resume with a run's id.", isError: true };
+	if (!id && !plan && !planOn && !ticket.trim()) return { text: "Nothing ran: the brief needs the ticket (its text, or the path of a file holding it), a stage plan (stages), or resume with a run's id.", isError: true };
 	const why = await ensureExperts(ctx); if (why) return { text: why, isError: true };
 	// the mode's prompt reaches the model on its next turn; this tells it now
 	const now = orchestrate(ctx, "software factory run") ? `\n${ORCHESTRATING}` : "";
 	try {
 		const deps = { ...(await sessionDeps(ctx, signal, progress, callId)), checkpoint: orchestrated(decision) };
-		const sizes = { window: ctx?.model?.contextWindow, outCap: ctx?.model?.maxTokens };
+		// an unreviewed stage: with a UI the user says whether the next one starts on it
+		const ask = ctx?.hasUI && typeof ctx?.ui?.select === "function" ? async (q: string) => { const c = await ctx.ui.select(q, ["Start the next stage on it", "Stop the stage plan here"]); return c === "Start the next stage on it" ? true : c === "Stop the stage plan here" ? false : null; } : undefined;
+		const sizes = { window: ctx?.model?.contextWindow, outCap: ctx?.model?.maxTokens, ask };
+		if (planOn) { const L = await continueStages(planOn.S, deps, { ...sizes, go: planOn.go }); return { text: stagesReport(planOn.S, L) + now, isError: false }; }
 		const repoOf = () => resolve(cwd, lcwNative(v("repo").split("\n")[0].replace(/\s+\([^()]*\)\s*$/, "").trim()) || ".");
 		if (plan) {
 			const { S, L } = await startStages({ plan, repo: repoOf(), howToRun, start: v("start"), constraints, ...sizes }, deps);
@@ -12084,7 +12189,7 @@ export default function (pi: ExtensionAPI) {
 		getArgumentCompletions: (prefix: string) => {
 			const w = prefix.split(/\s+/);
 			if (w.length <= 1) return ["start", "resume", "list", "status"].filter((x) => x.startsWith(w[0] ?? "") && x !== w[0]).map((x) => ({ value: x, label: x }));
-			if (w[0] === "resume" || w[0] === "status") return listRuns().filter((L) => w[0] === "status" || L.status === "waiting" || L.status === "running" || L.status === "stopped").map((L) => L.id).filter((id) => id.startsWith(w[1] ?? "") && id !== w[1]).slice(0, 20).map((id) => ({ value: `${w[0]} ${id}`, label: id }));
+			if (w[0] === "resume" || w[0] === "status") return [...listStages().filter((S) => w[0] === "status" || S.status !== "done").map((S) => S.id), ...listRuns().filter((L) => w[0] === "status" || L.status === "waiting" || L.status === "running" || L.status === "stopped").map((L) => L.id)].filter((id) => id.startsWith(w[1] ?? "") && id !== w[1]).slice(0, 20).map((id) => ({ value: `${w[0]} ${id}`, label: id }));
 			return null;
 		},
 		handler: async (args: string, ctx: any) => {
@@ -12093,10 +12198,14 @@ export default function (pi: ExtensionAPI) {
 			const progress = (l: string) => { if (ctx.hasUI) ctx.ui.setStatus("factory", short(l, 80)); };
 			try {
 				if (verb === "list") {
-					const runs = listRuns();
-					return say(runs.length ? runs.slice(0, 20).map((L) => `${L.id}  ${summary(L).split("\n")[0].replace(/^factory run \S+: /, "")}`).join("\n") : "No factory runs. /factory start <ticket.md> [how-to-run] starts one.");
+					const runs = listRuns(); const plans = listStages();
+					const lines = [...plans.slice(0, 10).map((S) => `${S.id}  ${stagesReport(S, null, false).split("\n")[0].replace(/^stage plan \S+: /, "stage plan: ")}`),
+						...runs.slice(0, 20).map((L) => `${L.id}  ${summary(L).split("\n")[0].replace(/^factory run \S+: /, "")}${L.seq ? ` (a stage of ${L.seq})` : ""}`)];
+					return say(lines.length ? lines.join("\n") : "No factory runs. /factory start <ticket.md> [how-to-run] starts one.");
 				}
 				if (verb === "status") {
+					const S = arg ? loadStages(arg) : null;
+					if (S) { const run = S.stages[S.current]?.run; return say(stagesReport(S, run ? loadLedger(run) : null, false)); }
 					const L = arg ? loadLedger(arg) : listRuns()[0];
 					return say(L ? report(L) : arg ? `No factory run ${arg}.` : "No factory runs.", L ? "info" : "warning");
 				}
@@ -12104,6 +12213,8 @@ export default function (pi: ExtensionAPI) {
 				if (!arg) return say(USAGE, "warning");
 				const file = resolve(ctx.cwd, lcwNative(arg));
 				if (verb !== "resume" && !existsSync(file)) return say(`No ticket file ${arg}.`, "warning");
+				// a stage plan, or a stage's run: the plan goes on from it, its checkpoints as dialogs
+				const plan = verb === "resume" ? loadStages(arg) ?? (loadLedger(arg)?.seq ? loadStages(loadLedger(arg)!.seq!) : null) : null;
 				const why = await ensureExperts(ctx); if (why) return say(why, "warning");
 				orchestrate(ctx, verb === "resume" ? "factory run resumed" : "factory run");
 				const deps = await sessionDeps(ctx, ctx.signal, progress);
@@ -12111,12 +12222,20 @@ export default function (pi: ExtensionAPI) {
 				// into a stage shows it in place instead of tearing this session down
 				const vs = await busyView(); const was = vs?.mainBusy;
 				if (vs) vs.mainBusy = true;
-				let L: Ledger;
+				const ask = ctx.hasUI ? async (q: string) => { const c = await ctx.ui.select(q, ["Start the next stage on it", "Stop the stage plan here"]); return c === "Start the next stage on it" ? true : c === "Stop the stage plan here" ? false : null; } : undefined;
+				let L: Ledger | null;
 				try {
+					if (plan) {
+						const go = plan.status === "waiting" ? await ask?.(plan.note) : undefined;
+						if (go === false) { plan.status = "stopped"; plan.note = `stopped after stage ${plan.current}, committed unreviewed`; saveStages(plan); }
+						L = plan.status === "stopped" && go === false ? null : await continueStages(plan, deps, { ask, go: go === true, window: ctx?.model?.contextWindow, outCap: ctx?.model?.maxTokens });
+						if (ctx.hasUI) ctx.ui.setStatus("factory", undefined);
+						return say(stagesReport(plan, L, false));
+					}
 					L = verb === "resume" ? await resumeRun(arg, deps) : await startRun({ ticket: readFileSync(file, "utf8"), repo: ctx.cwd, howToRun: rest.join(" "), window: ctx?.model?.contextWindow, outCap: ctx?.model?.maxTokens }, deps);
 				} finally { if (vs && !was) vs.mainBusy = false; }
 				if (ctx.hasUI) ctx.ui.setStatus("factory", undefined);
-				say(report(L));
+				say(report(L!));
 			} catch (e) { if (ctx.hasUI) ctx.ui.setStatus("factory", undefined); say(`factory: ${e instanceof Error ? e.message : String(e)}`, "error"); }
 		},
 	});

@@ -218,8 +218,9 @@ and waits.
 ### Stages
 
 Large work (an app, a game, a system of several components) goes to the
-factory as one stage plan, the brief's `stages`, instead of one ticket.
-Orchestration writes it:
+factory as one stage plan, the brief's `stages`, instead of one ticket (a
+plan sent as `ticket`, with two or more `## Stage` headings, is taken as
+one too). Orchestration writes it:
 
 ```markdown
 Goal: a browser snake game with a score board, levels and settings.
@@ -254,14 +255,25 @@ in the order written:
   before it is committed, its verdict taken;
 - `STAGES.md`, the plan with its progress, is committed before each stage
   (in a commit of its own, so no stage's diff carries it); every stage's
-  commit ends on the branch `pi/stages-<id>`, which no checkout uses; your
-  checkout is not touched.
+  commit ends on the branch `pi/stages-<id>`; your checkout is not
+  touched. Look at it with `git log` or `git show`: a plan whose branch is
+  checked out somewhere is not moved under that checkout; it stops and says
+  to switch that checkout away, then resume.
 
 Each stage's checkpoints come back to orchestration as for any run, so
 there is a pause at each stage's plan. `resume` takes the stage plan's id
 (`stages-<id>`, its current stage's run) or the run's id; when a stage is
 committed, the next one starts in the same call. A stage stopped, or left
-uncommitted, stops the plan there; resuming its run goes on. The state is
+uncommitted, stops the plan there; resuming its run goes on. A stage whose
+run cannot start (git refused its worktree, say) leaves no run behind: the
+plan stops with the error, and resuming the plan starts that stage again.
+A stage committed unreviewed (a blocked run taken to the final approval,
+its later checks not run) is marked `UNREVIEWED` in `STAGES.md`, the
+reports and the next stages' tickets, and the next stage starts on it
+only on a decision: the user's, in a dialog, with a UI; else the plan waits
+for `resume` with decision `continue` (or `stop`). `/factory status`,
+`list` and `resume` know stage plans too: `/factory resume stages-<id>`
+(or a stage's run id) goes on with the plan, its checkpoints as dialogs. The state is
 `~/.pi/agent/lets-code-factory/stages-<id>/` (`stages.json`, `STAGES.md`).
 The plan, its order and what is carried forward are the factory's, not
 the model's, so a small model that forgets a multi-step protocol, or a

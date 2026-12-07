@@ -33,11 +33,14 @@ each switch and its reason.
 
 A request that looks large gets orchestration. Large is a long request
 (about 1400 characters, or 8 list lines), or a short one that asks to build
-something large: a verb of building (build, create, design, implement,
-...) with an app, game, system, service or the like close after it, plus
-one more sign: built in stages, piece by piece or from scratch, or three or
-more parts named ("with a score board, levels and a settings panel"). A
-question, a fix, a typo or a rename is not large. No model call decides it.
+something large: a verb of building (build, create, design, implement, set
+up, "I want", "I need", "can you build ...?") with an app, game, system,
+service or the like close after it, and one more sign: built in stages,
+step by step, piece by piece or from scratch; three or more parts named
+("with a score board, levels and a settings panel", or after a colon); or
+a new thing that is large by nature ("build a snake game", "write a pacman
+clone"). A question, a fix, a typo, "make the tool ..." (a change to what
+is there) or "end to end tests" is not large. No model call decides it.
 Where orchestration is there (the experts on, not `--no-mandate`) you are
 offered, at the start of such a request:
 
@@ -51,8 +54,12 @@ This request looks medium or large (a long spec, many rules, or an app or system
 Orchestration builds it in stages (see [Software factory](experts.md#stages)).
 `LARGE_TASKS` (config, or `LETS_CODE_LARGE_TASKS`) decides what happens:
 `suggest` (the default) offers the choice above; `orchestrate` switches to
-orchestration at once, with a notice, also without a UI; `off` offers
-nothing and holds nothing back. Without orchestration the offer is plan
+orchestration at once, with a notice; `off` offers nothing and holds
+nothing back. Without a UI (`-p`, a script) `orchestrate` switches only on
+a strong sign, a long spec or building in stages, and says so on stderr: a
+guess there would start factory runs no one sees. Orchestration entered
+this way (the offer or the switch) is told to send the work as a stage
+plan, not one ticket, unless it really is one unit. Without orchestration the offer is plan
 first or go ahead, as before. Without a UI and with `suggest`, the first
 write of a large request is held back once, as before. The model is told
 the same in its prompt: a large task goes to orchestration (plan mode first

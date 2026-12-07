@@ -29,6 +29,14 @@
   is taken, never a server, watcher or dev mode, which ran every baseline
   and regression into the 10-minute timeout; a test command that names only
   a server is refused, with why
+- stage plans: a plan sent as `ticket` is staged; a stage committed
+  unreviewed is marked so and the next stage waits for a decision; a stage
+  whose run cannot start can be started again; the plan's branch is not
+  moved under a checkout of it; `/factory status|list|resume` know plans;
+  `LARGE_TASKS=orchestrate` without a UI switches only on a strong sign,
+  with a line on stderr; detection also takes "I want/need …", "can you
+  build …?", step by step, parts after a colon and a new game or app of
+  its own, and no longer takes "make the tool …" or "end to end tests"
 - the context window is discovered from llama.cpp's `llama-server` too
   (#137): its `/v1/models` gives the window as `meta.n_ctx` (the per-slot
   window it allocated, never `meta.n_ctx_train`), so a launch tracks the

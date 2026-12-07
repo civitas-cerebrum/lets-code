@@ -719,6 +719,17 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 		"Fix the bug in the game loop with the score, the levels and the timer.", "add a settings panel", "make the build faster", "Why does the server crash with large files, many users and slow disks?",
 		"Bump the version to 1.2.0", "write a function that sums a list"];
 	t("looksLarge: questions and one-file fixes stay small", small.map((x) => mod.looksLarge(x)), small.map(() => false));
+	// the tester's set (PR #140): misspellings, "I want/need", polite asks, step by step, parts after a colon, a new game or app of its own
+	const large2 = ["lets design this software, peice by peice, first plan stages, then build each one", "Build a snake game", "I want a chess engine with move generation, search and a UCI interface",
+		"Can you build a discord bot that tracks game stats, posts leaderboards and handles roles?", "Implement a tiny compiler for a toy language: lexer, parser, type checker, codegen",
+		"create a kanban board app like trello, step by step", "I need a personal finance tracker app with budgets, charts and CSV import", "scaffold a new microservice for notifications with email, sms and push channels",
+		"write a pacman clone in python", "build an end-to-end pipeline for ingesting logs into a searchable store", "build me a todo app with auth, sharing, and reminders"];
+	t("looksLarge: more ways to ask for something large", large2.filter((x) => !mod.looksLarge(x)), []);
+	const small2 = ["Make the tool print help text with examples, flags and exit codes", "make the tool output json with name, size and date", "code the API end to end tests", "fix the end-to-end test for checkout in the web app",
+		"Make the tool faster, from scratch", "write a test project setup with jest, ts-jest and eslint", "How do I build this app?", "Build the project and run the tests", "Create a simple app.py that prints hello",
+		"make a new game mode for the app", "create a GitHub Actions workflow for the project with lint, test and build jobs", "implement pagination in the users API with limit, offset and total count"];
+	t("looksLarge: changes to what is there, and tests, stay small", small2.filter((x) => mod.looksLarge(x)), []);
+	t("clearlyLarge: only a long spec or building in stages", [mod.clearlyLarge(big), mod.clearlyLarge("build a snake game piece by piece"), mod.clearlyLarge("Build a snake game"), mod.clearlyLarge("build me a todo app with auth, sharing, and reminders")], [true, true, false, false]);
 	const d = repo();
 	delete process.env.LETS_CODE_MANDATE_ON; process.env.LETS_CODE_PLAN_ON = "1";
 	const sec = (h, prompt) => { const s = {}; h.handlers.before_agent_start({ prompt, systemPromptOptions: { sections: s } }, { hasUI: true }); return s; };
@@ -768,8 +779,18 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	t("LARGE_TASKS=orchestrate: switched at once, with a notice, no dialog", [modes(sw).at(-1)?.role, sw.selects.length, sw.notices.some((m) => /LARGE_TASKS=orchestrate/.test(m))], ["orchestration", 0, true]);
 	const sws = await load({ LETS_CODE_LARGE_TASKS: "orchestrate" }); await sws.start(d); await start(sws, "Fix the typo in README.md.");
 	t("LARGE_TASKS=orchestrate: a small request stays", [modes(sws).length, sws.selects.length], [0, 0]);
+	const errs = []; const realErr = process.stderr.write.bind(process.stderr); process.stderr.write = (m) => { errs.push(String(m)); return true; };
 	const swh = await load({ LETS_CODE_LARGE_TASKS: "orchestrate" }, { ui: false }); await swh.start(d); await start(swh, big);
-	t("LARGE_TASKS=orchestrate, no UI: switched too", modes(swh).at(-1)?.role, "orchestration");
+	const swq = await load({ LETS_CODE_LARGE_TASKS: "orchestrate" }, { ui: false }); await swq.start(d); await start(swq, "Build a snake game");
+	process.stderr.write = realErr;
+	t("LARGE_TASKS=orchestrate, no UI: switched on a strong sign, with a line on stderr", [modes(swh).at(-1)?.role, errs.some((m) => /switched to orchestration \(LARGE_TASKS=orchestrate\)/.test(m))], ["orchestration", true]);
+	t("LARGE_TASKS=orchestrate, no UI: a weaker sign does not switch", [modes(swq).length, errs.length], [0, 1]);
+	// orchestration entered for a large task: its prompt says to send a stage plan; /orchestration by hand does not
+	const hint = await load({}, { answers: [(o) => o[0]] }); await hint.start(d);
+	const hs = {}; await hint.handlers.before_agent_start({ prompt: big, systemPromptOptions: { sections: hs } }, hint.ctx(d));
+	const hand = await load({}); await hand.start(d); await hand.commands.orchestration.handler("", hand.ctx(d));
+	const hh = {}; await hand.handlers.before_agent_start({ prompt: "hi", systemPromptOptions: { sections: hh } }, hand.ctx(d));
+	t("large task into orchestration: send it as brief stages, not one ticket", [hs.lets_code_mandate.includes(hint.mod.STAGED_HINT), (hh.lets_code_mandate ?? "").includes(hint.mod.STAGED_HINT)], [true, false]);
 	const off = await load({ LETS_CODE_LARGE_TASKS: "off" }, { ui: false }); await off.start(d);
 	const offSec = {}; await off.handlers.before_agent_start({ prompt: big, systemPromptOptions: { sections: offSec } }, off.ctx(d));
 	t("LARGE_TASKS=off: no offer, no section, no hold-back", [off.selects.length, "lets_code_task_size" in offSec, await off.call(d, "write", { path: join(d, "src/b.txt") })], [0, false, undefined]);

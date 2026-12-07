@@ -66,6 +66,23 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 
 // --- inert unless switched on
 { delete process.env.LETS_CODE_MANDATE_ON; const h = await load({}); t("inert: no handlers", Object.keys(h.handlers).length, 0); process.env.LETS_CODE_MANDATE_ON = "1"; }
+// --no-mandate: /plan, /orchestration and /mode answer that modes are off (an
+// unknown command would reach the model as text), and the model is told it
+// cannot switch; no rails, no mode tool
+{
+	delete process.env.LETS_CODE_MANDATE_ON; delete process.env.LETS_CODE_PLAN_ON; delete process.env.LETS_CODE_ORCHESTRATOR_ON;
+	const h = await load({ LETS_CODE_MODES_OFF: "1" });
+	t("modes off: the three commands answer", Object.keys(h.commands).sort(), ["mode", "orchestration", "plan"]);
+	t("modes off: no mode tool, no shortcuts", [Object.keys(h.toolDefs).length, Object.keys(h.shortcuts).length], [0, 0]);
+	t("modes off: no tool_call rails", typeof h.handlers.tool_call, "undefined");
+	await h.commands.orchestration.handler("", h.ctx(repo())); await h.commands.plan.handler("", h.ctx(repo()));
+	t("modes off: /orchestration and /plan say why and how", h.notices.length === 2 && h.notices.every((m) => /--no-mandate/.test(m) && /without --no-mandate/.test(m)), true);
+	const sections = {}; await h.handlers.before_agent_start({ prompt: "turn on orchestration", systemPromptOptions: { sections } }, h.ctx(repo()));
+	t("modes off: the model is told it cannot switch", /cannot switch mode/.test(sections.lets_code_modes_off ?? "") && /never say a mode is on/.test(sections.lets_code_modes_off), true);
+	const sub = await load({ LETS_CODE_MODES_OFF: "1", LETS_CODE_SUBAGENT_DEPTH: "1" });
+	t("modes off: a subagent registers nothing", [Object.keys(sub.commands).length, Object.keys(sub.handlers).length], [0, 0]);
+	delete process.env.LETS_CODE_MODES_OFF; delete process.env.LETS_CODE_SUBAGENT_DEPTH; process.env.LETS_CODE_MANDATE_ON = "1";
+}
 
 // --- pure helpers
 {

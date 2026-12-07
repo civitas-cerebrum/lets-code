@@ -8,6 +8,10 @@
   launch's (with the footer's `mode:` gone), a model picked with `/model` is
   no longer replaced by the launch's, and "Allow for this session" answers
   hold; pi's defaults are not changed
+- with `--no-mandate`, `/plan`, `/orchestration` and `/mode` say that modes are
+  off and how to get them back, instead of reaching the model as text; the
+  model is told it cannot switch mode, after a session said it had turned
+  orchestration on when nothing had changed
 
 ## 0.1.1
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2
 
 - a session resumed at launch (`lets-code -c`, `-r`, `--session`,
   `--session-id`) comes back in its own mode, model and thinking level,

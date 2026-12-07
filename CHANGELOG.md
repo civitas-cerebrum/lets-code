@@ -14,6 +14,16 @@
   `--orchestration` is given. `--thinking-level` with `-c` now applies (it
   was left to the session's). Resuming is documented in
   docs/memory-and-sessions.md
+- large tasks go to orchestration, built in stages: a short request that
+  asks to build an app, game or system (in stages, from scratch, or with
+  several parts named) now counts as large next to a long one; where
+  orchestration is there the offer leads with "Orchestrate it in stages
+  (recommended)", and `LARGE_TASKS` (`suggest`, `orchestrate`, `off`)
+  decides between offering and switching at once; `software-factory` takes
+  a stage plan (brief `stages`: a shared contract, stages in dependency
+  order, an integration stage last), checks it, and runs one factory run
+  per stage, one after another, each on the commits of the ones before,
+  with `STAGES.md` keeping the progress and the stages on `pi/stages-<id>`
 - the context window is discovered from llama.cpp's `llama-server` too
   (#137): its `/v1/models` gives the window as `meta.n_ctx` (the per-slot
   window it allocated, never `meta.n_ctx_train`), so a launch tracks the

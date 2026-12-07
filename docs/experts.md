@@ -33,7 +33,7 @@ The templates:
 | `acceptance-judge` | `criteria`*: the acceptance criteria verbatim (a list, or the ticket's text); `artifact`*: what to judge, the repo path plus a diff, commit, branch, PR or URL; `claim`: what the implementer says was done and how they checked it; `how_to_run`: test, build or start commands, a dev server URL; `constraints`: what must not be run or touched, time limits |
 | `developer` | `task`*: the ticket or goal, verbatim; `criteria`: the acceptance criteria, numbered; `mode`: `plan` (a plan, no change) or `build` (default); `plan`: the approved plan; `findings`: review or test findings to fix, with their ids; `how_to_run`: test and build commands; `constraints`: what not to touch, style, limits |
 | `expert-reviewer` | `diff`*: the repo path and base..head, a commit, a branch or a PR; `criteria`: the acceptance criteria; `context`: the ticket or plan; `previous_findings`: an earlier round's findings to re-check; `how_to_run`: test and build commands; `constraints`: what must not be run, limits |
-| `software-factory` | `ticket`*: the ticket verbatim, or the path of a file holding it, with its acceptance criteria; `repo`: the git repo (default: the current folder); `how_to_run`: the command that runs the test suite; `start`: how to start the app, for the tester's browser checks; `constraints`: what must not be touched, style rules, limits |
+| `software-factory` | `ticket`*: the ticket verbatim, or the path of a file holding it, with its acceptance criteria; `stages`: instead of a ticket, a stage plan (or its file), see [Stages](#stages); `repo`: the git repo (default: the current folder); `how_to_run`: the command that runs the test suite; `start`: how to start the app, for the tester's browser checks; `constraints`: what must not be touched, style rules, limits |
 | `design-reviewer` | `diff`*: the repo path and base..head, a commit, a branch or a PR; `context`: the ticket or plan; `conventions`: style guides, lint config, architecture notes; `previous_findings`: an earlier round's findings to re-check; `constraints`: what must not be run, limits |
 | `expert-builder` | `domain`*: what the new expert is for, in your words; `sources`: docs, repos, a method or scripts to distill; `scope`: `user` (default, your own) or `builtin` (a lets-code contribution on a branch); `name`; `platform`; `constraints`: what it must never do, limits; for builtin, the checkout and whether to push |
 | `researcher` | `question`*: what to find out, in your words; `scope`: options to cover, region, time window, sources to prefer or avoid; `criteria`: what to compare or decide on, hard constraints; `known`: what you already believe, to be checked; `state`: an earlier run's state folder, to resume it |
@@ -207,6 +207,57 @@ and waits.
 /factory list                             the runs, newest first, with where each stands
 /factory status [id]                      one run's stage lines (default: the newest)
 ```
+
+### Stages
+
+Large work (an app, a game, a system of several components) goes to the
+factory as one stage plan, the brief's `stages`, instead of one ticket.
+Orchestration writes it:
+
+```markdown
+Goal: a browser snake game with a score board, levels and settings.
+
+## Contract
+The shared types and interfaces every stage keeps to (state shape, module exports, events).
+
+## Stage 1: Core loop
+Scope: ... Provides: ... Uses: ...
+Acceptance criteria:
+1. ...
+
+## Stage 2: Levels and score board
+...
+
+## Stage 3: Integration
+...
+```
+
+The factory checks the plan before anything runs: two to twelve stages, a
+`## Contract` section, acceptance criteria in every stage, an integration
+stage last. A plan that fails is refused with the format, so the model
+writes it again. With a UI you approve it (approve and start stage 1, edit,
+or stop). Then each stage is a factory run of its own, one after another,
+in the order written:
+
+- its ticket is its part of the plan, the shared contract, the whole
+  build's goal, and what each earlier stage delivered (its files and the
+  developer's report);
+- it starts from the earlier stages' commits, and only once the stage
+  before it is committed, its verdict taken;
+- `STAGES.md`, the plan with its progress, is committed before each stage
+  (in a commit of its own, so no stage's diff carries it); every stage's
+  commit ends on the branch `pi/stages-<id>`, which no checkout uses; your
+  checkout is not touched.
+
+Each stage's checkpoints come back to orchestration as for any run, so
+there is a pause at each stage's plan. `resume` takes the stage plan's id
+(`stages-<id>`, its current stage's run) or the run's id; when a stage is
+committed, the next one starts in the same call. A stage stopped, or left
+uncommitted, stops the plan there; resuming its run goes on. The state is
+`~/.pi/agent/lets-code-factory/stages-<id>/` (`stages.json`, `STAGES.md`).
+The plan, its order and what is carried forward are the factory's, not
+the model's, so a small model that forgets a multi-step protocol, or a
+compacted context, still picks up where the plan stands.
 
 ## Researcher
 

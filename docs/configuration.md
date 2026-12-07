@@ -72,6 +72,7 @@ Every key has an environment override, `LETS_CODE_<KEY>`, which wins.
 | `MEM_WATCH` | `false` turns the RAM watcher off (default `true`). |
 | `TEMPLATE_EFFORT` | `off` skips the chat-template effort probe, `neutral` maps every level to the least-instruction value (see [server setup](models.md#server-setup-vllm-nginx-private-tls)). |
 | `MANDATE`, `MODE` | `true` turns modes on; `MODE` is the start mode (empty = `auto`). |
+| `LARGE_TASKS` | What a large request gets, where orchestration is there: `suggest` (default) offers orchestration in stages, plan first, or go ahead; `orchestrate` switches to orchestration at once, with a notice; `off` offers nothing (see [Large tasks](modes.md#large-tasks)). |
 | `SUBAGENTS` | On by default; `false` turns the `subagent` tool off. |
 | `SUBAGENT_TIMEOUT` | Seconds each subagent or expert task may run (default 5400, 90 min; `0` = no limit). A call's `timeout` and an agent file's `timeout:` go first; `/subagent-timeout` changes it for one session; a running task is extended with `subagent({action: "extend"})` (see [Subagents](subagents.md)). |
 | `EXPERTS` | On by default (with subagents); `false` turns the `expert` tool off and lists no expert. Each expert is enabled in a session, not here (see [Experts](experts.md#experts)); `TERMUX=true` / `REA=true` from earlier versions are migrated once and then ignored. |

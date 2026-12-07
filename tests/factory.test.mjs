@@ -421,6 +421,17 @@ const opts = (repo, extra = {}) => ({ ticket: readFileSync(join(repo, "TICKET.md
 		t("new: a subshell is a command, not a remark", (await F.shellCommand("(cd src && make test)", "x", fakeDeps(OK), work)), "(cd src && make test)");
 		t("new: a test command in prose: the command in its backticks", await F.shellCommand("Run the unit tests: `python3 -m unittest -v` from the repo root", "x", fakeDeps(OK), work), "python3 -m unittest -v");
 		t("new: prose with a remark span first: the span that is a command", await F.shellCommand("Use `the test file` then run `python3 -m pytest -q`", "x", fakeDeps(OK), work), "python3 -m pytest -q");
+		// the test command is a test runner's, never a server's (a live run's prose took the server: every suite run hit its timeout)
+		const live = "Serve statically, e.g. `python3 -m http.server 8080` in the repo root and open http://localhost:8080; tests via `node --test` (no dependencies).";
+		t("test command in prose: the test runner, not the server named first", await F.shellCommand(live, "x", fakeDeps(OK), work, true), "node --test");
+		t("test command in prose: npm test over npm start", await F.shellCommand("Start with `npm start`, test with `npm test`", "x", fakeDeps(OK), work, true), "npm test");
+		t("test command in prose: a plain command that is no server is still taken", await F.shellCommand("run `make` then open the page", "x", fakeDeps(OK), work, true), "make");
+		let errS = ""; try { await F.shellCommand("python3 -m http.server 8080", "test command (how_to_run)", fakeDeps(OK), work, true); } catch (e) { errS = e.message; }
+		t("test command that is only a server: refused, with why", /names a server, which never ends .*give the test runner's command/.test(errS), true);
+		let errS2 = ""; try { await F.shellCommand("Serve it with `npx serve .` or `npm run dev`", "x", fakeDeps(OK), work, true); } catch (e) { errS2 = e.message; }
+		t("test command in prose naming only servers: refused", /names a server/.test(errS2), true);
+		t("the start command may be a server", await F.shellCommand("python3 -m http.server 8080", "start command", fakeDeps(OK), work), "python3 -m http.server 8080");
+		t("servers and runners told apart", [F.SERVER.test("vite"), F.SERVER.test("vite build"), F.SERVER.test("vitest run"), F.SERVER.test("npm run dev"), F.SERVER.test("npm test"), F.SERVER.test("flask run"), F.SERVER.test("jest --watch"), F.SERVER.test("go test ./..."), F.SERVER.test("cargo test")], [true, false, false, true, false, true, true, false, false]);
 		let err4 = ""; try { await F.shellCommand("Run the tests the usual way, with `pytest ((` maybe", "x", fakeDeps(OK), work); } catch (e) { err4 = e.message; }
 		t("new: prose whose spans do not parse: still refused", /is not a shell command that parses/.test(err4), true);
 		let err5 = ""; try { await F.shellCommand("Run the unit tests from the repo root", "x", fakeDeps(OK), work); } catch (e) { err5 = e.message; }
@@ -733,9 +744,16 @@ export function renderBrief(s, b) { return "Brief for the " + s.name + " expert.
 	t("expert, stages: approved, stage 1's run waits at its plan for the orchestrator", [sp.isError, /stage 1 of 3, Core/.test(sp.text), /waits at its plan checkpoint/.test(sp.text), !!seqId], [false, true, true, true]);
 	const sp2 = await fm.runExpert({ resume: seqId, decision: "approve" }, ctx, undefined, () => {}, "call-90");
 	t("expert, stages: resume by the plan's id: stage 1 committed, stage 2 started and waits", [sp2.isError, /stage 2 of 3, Extras/.test(sp2.text), /Stage 1, Core: done/.test(sp2.text), /waits at its plan checkpoint/.test(sp2.text)], [false, true, true, true]);
-	const run2 = F.loadStages(seqId).stages[1].run;
-	const sp3 = await fm.runExpert({ resume: run2, decision: "approve" }, ctx, undefined, () => {}, "call-90");
-	t("expert, stages: resume by the stage's run id goes on with the plan too", /stage 3 of 3, Integration/.test(sp3.text), true);
+	// after a restart (a session resumed with -c): a fresh module, nothing in memory, resume by the plan's id
+	writeFileSync(join(ext, "factory-restarted.ts"), src);
+	const fm2 = await import(pathToFileURL(join(ext, "factory-restarted.ts")).href);
+	const spR = await fm2.runExpert({ resume: seqId, decision: "approve" }, { ...ctx, hasUI: false }, undefined, () => {}, "call-91");
+	t("expert, stages, after a restart: resume by the plan's id goes on from where it stands", [spR.isError, /stage 3 of 3, Integration/.test(spR.text), /Stage 2, Extras: done/.test(spR.text)], [false, true, true]);
+	const old1 = await fm2.runExpert({ resume: F.loadStages(seqId).stages[0].run, decision: "approve" }, ctx);
+	t("expert, stages: resuming a stage the plan has gone past runs nothing, says where it stands", [old1.isError, /stage 3 of 3, Integration/.test(old1.text), F.loadStages(seqId).stages.map((p) => p.status)], [false, true, ["done", "done", "running"]]);
+	const run3 = F.loadStages(seqId).stages[2].run;
+	const sp3 = await fm.runExpert({ resume: run3, decision: "approve" }, ctx, undefined, () => {}, "call-90");
+	t("expert, stages: resume by the stage's run id goes on with the plan too: the last stage done, the plan done", [/^stage plan \S+: done, all 3 stages committed on pi\/stages-/.test(sp3.text), F.loadStages(seqId).status], [true, "done"]);
 	// the user's own /factory: a stop in a dialog, and /factory resume asks that checkpoint again
 	const stopUi = { ...ui, select: async (title, options) => (title.includes("plan") ? "Stop" : options[0]) };
 	const out6 = []; await cmds.factory.handler("start TICKET.md", { ...ctx, ui: { ...stopUi, notify: (m) => out6.push(m) } });
@@ -781,6 +799,9 @@ export function renderBrief(s, b) { return "Brief for the " + s.name + " expert.
 	t("stages: the user's checkout untouched", [git(repo, "status", "--porcelain"), git(repo, "rev-parse", "--abbrev-ref", "HEAD")], ["", "main"]);
 	t("stages: a stage's ticket carries what came before", F.loadLedger(S.stages[2].run).ticket.includes("- Stage 1, Core: files s1.txt"), true);
 	t("stages: the report", F.stagesReport(S, L).split("\n")[0], `stage plan ${S.id}: done, all 3 stages committed on ${S.branch}`);
+	const before = F.listRuns(root).length;
+	const srv = await F.startStages({ plan: PLAN3, repo, howToRun: "Serve with `python3 -m http.server 8080`", root }, fd).then(() => "ran", (e) => e.message);
+	t("stages: a test command that is a server is refused before the plan is made", [/names a server/.test(srv), F.listRuns(root).length], [true, before]);
 	t("stages: refused before anything runs", await F.startStages({ plan: "## Stage 1: x", repo, root }, fd).then(() => "ran", (e) => e.message), "the stage plan has 1 stage: a stage plan has two or more (one ticket goes as brief ticket)");
 }
 {

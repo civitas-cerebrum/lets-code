@@ -182,6 +182,13 @@ regression      your suite again, run by the factory
   ✋ you approve the result: commit on the run's branch, keep it uncommitted, or stop
 ```
 
+The test command (`how_to_run`) is the test runner's. Given in prose, the
+factory takes the quoted command that runs tests (`node --test`, `npm test`,
+`pytest`, ...), never a server, watcher or dev mode (`python3 -m
+http.server`, `npm start`, `vite`, ...), which would run the suite into its
+timeout; one that names only a server is refused, with why (`start` is for
+the server).
+
 A REVISE, a REJECT or a suite that passed before and fails now sends the
 blocker and major findings back to the developer, and the stage that failed
 runs again with them; at most five rounds, and a finding that comes back
@@ -234,7 +241,8 @@ Acceptance criteria:
 
 The factory checks the plan before anything runs: two to twelve stages, a
 `## Contract` section, acceptance criteria in every stage, an integration
-stage last. A plan that fails is refused with the format, so the model
+stage last. The test command (`how_to_run`) is checked once
+for all stages too. A plan that fails is refused with the format, so the model
 writes it again. With a UI you approve it (approve and start stage 1, edit,
 or stop). Then each stage is a factory run of its own, one after another,
 in the order written:

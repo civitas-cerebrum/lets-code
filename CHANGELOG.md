@@ -24,6 +24,11 @@
   order, an integration stage last), checks it, and runs one factory run
   per stage, one after another, each on the commits of the ones before,
   with `STAGES.md` keeping the progress and the stages on `pi/stages-<id>`
+- the factory's test command is a test runner's: in prose ("Serve with
+  `python3 -m http.server 8080`; tests via `node --test`") the test runner
+  is taken, never a server, watcher or dev mode, which ran every baseline
+  and regression into the 10-minute timeout; a test command that names only
+  a server is refused, with why
 - the context window is discovered from llama.cpp's `llama-server` too
   (#137): its `/v1/models` gives the window as `meta.n_ctx` (the per-slot
   window it allocated, never `meta.n_ctx_train`), so a launch tracks the

@@ -11618,18 +11618,30 @@ export async function prepareRepo(target: string, deps: Deps): Promise<string[]>
 // parse, and a suite that cannot run fails before and after alike: the
 // remark is dropped; a command that still does not parse stops the start.
 const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-export async function shellCommand(cmd: string, what: string, deps: Deps, cwd: string): Promise<string> {
+// A server, a watcher or a dev mode never ends: as the test command it ran
+// the suite into its timeout, before and after alike (a model wrote "Serve
+// statically, e.g. `python3 -m http.server 8080` ...; tests via `node --test`",
+// and the first span was taken). The test command is a test runner's.
+export const SERVER = /(\bhttp\.server\b|\bSimpleHTTPServer\b|^(npx\s+(-y\s+)?)?(serve|http-server|live-server|browser-sync)\b|\b(npm|pnpm|yarn|bun)\s+(run\s+)?(start|dev|serve|preview|watch)\b|^(npx\s+)?vite(\s+(dev|serve|preview))?(\s+-|\s*$)|\bflask\s+run\b|\bmanage\.py\s+runserver\b|\b(uvicorn|gunicorn|nodemon)\b|\brails\s+s(erver)?\b|\bnext\s+(dev|start)\b|\bphp\s+-S\b|\b(jekyll|hugo)\s+serve|\bdocker(-|\s+)compose\s+up\b|\s--watch\b|\s&\s*$)/i;
+export const TEST_RUNNER = /(\btest(s|ing)?\b|\bpytest\b|\bunittest\b|\bjest\b|\bvitest\b|\bmocha\b|\bava\b|\brspec\b|\bphpunit\b|\bctest\b|\bbats\b|\btox\b|\bnox\b|\bcheck\b|--test\b|_test\.|\.test\.|\bspec\b)/i;
+// test: the test command (how_to_run): a server is never taken for it, a
+// test runner goes first, and one that names only a server is refused
+export async function shellCommand(cmd: string, what: string, deps: Deps, cwd: string, test = false): Promise<string> {
 	// a command parses and starts with a program there is (or a path, a subshell, an
 	// assignment): prose like "Run the tests from the root" parses as bash too
 	const program = async (c: string) => { const w = c.trim().split(/\s+/)[0] ?? ""; return /^[({]|=|\//.test(w) || (await deps.exec(`command -v ${sq(w)}`, cwd)).code === 0; };
 	const parses = async (c: string) => (await deps.exec(`bash -n -c ${sq(c)}`, cwd)).code === 0 && (await program(c));
-	if (!cmd.trim() || (await parses(cmd))) return cmd.trim();
+	if (!cmd.trim()) return "";
+	// the candidates in order: the whole text, without a remark after it, then
+	// each quoted span in prose ("Run `python3 -m unittest -v` in the repo root")
 	const bare = cmd.replace(/\s+\([^()]*\)\s*$/, "").trim();
-	if (bare !== cmd.trim() && (await parses(bare))) return bare;
-	// prose around it ("Run `python3 -m unittest -v` in the repo root"): the
-	// first quoted span that parses and names a program
-	for (const m of cmd.matchAll(/`([^`\n]+)`/g)) { const c = m[1].trim(); if (await parses(c)) return c; }
-	throw new Error(`the ${what} is not a shell command that parses: ${short(cmd, 200)}`);
+	const all = [...new Set([cmd.trim(), bare, ...[...cmd.matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim())])];
+	const ok: string[] = [];
+	for (const c of all) if (await parses(c)) { if (!test) return c; ok.push(c); }
+	if (!ok.length) throw new Error(`the ${what} is not a shell command that parses: ${short(cmd, 200)}`);
+	const runs = ok.filter((c) => !SERVER.test(c));
+	if (!runs.length) throw new Error(`the ${what} names a server, which never ends (${short(ok[0], 80)}), not the command that runs the tests: give the test runner's command (start takes the server)`);
+	return runs.find((c) => TEST_RUNNER.test(c)) ?? runs[0];
 }
 export interface StartOpts { ticket: string; repo: string; howToRun?: string; start?: string; constraints?: string; conventions?: string; tester?: "auto" | "on" | "off"; criteria?: string[]; root?: string; id?: string; window?: number; outCap?: number; base?: string; seq?: string }
 // a new run: its dir, its worktree and branch from the repo's HEAD, its ledger
@@ -11639,7 +11651,7 @@ export async function startRun(o: StartOpts, deps: Deps): Promise<Ledger> {
 	const top = await deps.exec(`git rev-parse --show-toplevel`, resolve(o.repo));
 	if (top.code !== 0) throw new Error(`${o.repo} is not a git repository, and has files: make it one first (git init and a first commit of its files: a setup chore for a subagent), or give a new or empty folder for a new project`);
 	const repo = so(top).trim(); const base = o.base || so(await deps.exec(`git rev-parse HEAD`, repo)).trim();
-	const howToRun = await shellCommand(o.howToRun ?? "", "test command (how_to_run)", deps, repo);
+	const howToRun = await shellCommand(o.howToRun ?? "", "test command (how_to_run)", deps, repo, true);
 	const startCmd = await shellCommand(o.start ?? "", "start command", deps, repo);
 	// an id no run dir and no branch of this repo has yet (runs started in the same second)
 	let id = o.id ?? newId(now);
@@ -11955,9 +11967,12 @@ export async function startStages(o: { plan: string; repo: string; howToRun?: st
 	const top = await deps.exec(`git rev-parse --show-toplevel`, resolve(o.repo));
 	if (top.code !== 0) throw new Error(`${o.repo} is not a git repository, and has files: make it one first, or give a new or empty folder for a new project`);
 	const repo = so(top).trim(); const base = so(await deps.exec(`git rev-parse HEAD`, repo)).trim();
+	// the commands checked once, before the plan is made: every stage runs them
+	const howToRun = await shellCommand(o.howToRun ?? "", "test command (how_to_run)", deps, repo, true);
+	const start = await shellCommand(o.start ?? "", "start command", deps, repo);
 	let id = `stages-${newId(now)}`; for (let i = 0; i < 20 && existsSync(join(root, id)); i++) id = `stages-${newId(now)}`;
 	const S: Stages = { v: 1, id, created: now, updated: now, repo, branch: `pi/${id}`, head: base, goal: parsed.goal, contract: parsed.contract, plan: o.plan.trim(),
-		stages: parsed.stages.map((p) => ({ ...p, status: "pending" as const })), current: 0, status: "running", note: "", howToRun: o.howToRun ?? "", start: o.start ?? "", constraints: o.constraints ?? "" };
+		stages: parsed.stages.map((p) => ({ ...p, status: "pending" as const })), current: 0, status: "running", note: "", howToRun, start, constraints: o.constraints ?? "" };
 	saveStages(S, root, now);
 	const L = await stepStages(S, null, deps, o);
 	return { S, L };
@@ -12042,6 +12057,9 @@ export async function runExpert(brief: Record<string, unknown>, ctx: any, signal
 		let L: Ledger;
 		if (id) {
 			const L0 = loadLedger(id)!;
+			// a stage the plan has gone past: where the plan stands, nothing runs
+			const S0 = L0.seq ? loadStages(L0.seq) : null;
+			if (S0 && S0.stages[S0.current]?.run !== L0.id) { const cur = S0.stages[S0.current]?.run; return { text: stagesReport(S0, cur ? loadLedger(cur) : null), isError: false }; }
 			L = L0.status === "done" ? L0 : await resumeRun(id, deps);
 			const S = L.seq ? loadStages(L.seq) : null;
 			if (S) { const L2 = await stepStages(S, L, deps, sizes); return { text: stagesReport(S, L2) + now, isError: false }; }

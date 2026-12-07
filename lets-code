@@ -107,7 +107,8 @@
 #                                factory run switches into it on its own
 #                                (--orchestrator: the old name, still taken)
 #   lets-code --no-mandate       launch without the mandate (modes) extension,
-#                                and without orchestration or /plan
+#                                and without orchestration or /plan (those
+#                                commands then say they are off)
 #   lets-code --subagents | --no-subagents   the subagent tool on/off (default on)
 #   lets-code --subagent-timeout <s>   how long each subagent or expert task may
 #                                run (default 5400 = 90 min, 0 = no limit; /subagent-timeout in a session)
@@ -7450,6 +7451,13 @@ export const modeName = (n: string) => (n === "orchestrator" ? "orchestration" :
 // With the mandate off, plan mode too (LETS_CODE_PLAN_ON, set unless
 // --no-mandate): dormant until /plan or ctrl+alt+p enters it.
 const PLAN = !ACTIVE && process.env.LETS_CODE_PLAN_ON === "1";
+// --no-mandate (LETS_CODE_MODES_OFF=1): no modes at all. /plan, /orchestration
+// and /mode still answer, with why and how to get them back: an unknown slash
+// command would reach the model as text, and the model, told to "turn on
+// orchestration", was seen saying it had done it while nothing had changed
+const MODES_OFF = !ACTIVE && !ORCHESTRATOR && !PLAN && process.env.LETS_CODE_MODES_OFF === "1";
+const MODES_OFF_TEXT = "Modes are off in this session: it was started with --no-mandate, so plan, orchestration and the other modes do not exist here. To use them, quit and start lets-code again without --no-mandate (lets-code --continue picks this conversation up again).";
+const MODES_OFF_SECTION = "Modes (plan, orchestration and the rest) are off in this session: it was started with --no-mandate. You cannot switch mode. If the user asks for a mode, say it is off here and that they can start lets-code again without --no-mandate to get it; never say a mode is on.";
 const AGENT_DIR = lcwNative(process.env.PI_CODING_AGENT_DIR) || join(lcwHome(), ".pi", "agent");
 const LOG = lcwNative(process.env.LETS_CODE_MANDATE_LOG) || join(AGENT_DIR, "lets-code-mandate.log");
 // the model's mode switches: asked first ("ask", the default) or made at
@@ -7834,6 +7842,11 @@ interface Kept { on: boolean; roleName: string; before: string; planFrom: string
 const VIEW_COPY = /[\\/]lets-code-runs[\\/][^\\/]+[\\/][^\\/]+\.(pi|view)\.jsonl$/;
 
 export default function (pi: ExtensionAPI) {
+	if (MODES_OFF && !(Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0)) {
+		for (const name of ["plan", "orchestration", "mode"]) pi.registerCommand(name, { description: "Off in this session (started with --no-mandate)", handler: async (_args, ctx) => { if (ctx.hasUI) ctx.ui.notify(MODES_OFF_TEXT, "warning"); else console.log(MODES_OFF_TEXT); } });
+		pi.on("before_agent_start", async (event: any) => { const sections = event?.systemPromptOptions?.sections; if (sections && typeof sections === "object") sections.lets_code_modes_off = MODES_OFF_SECTION; return undefined; });
+		return;
+	}
 	if (!ACTIVE && !ORCHESTRATOR && !PLAN) return;
 	const subagentDepth = Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") || 0;
 	if (!ACTIVE && subagentDepth > 0) return;
@@ -27276,7 +27289,7 @@ case "$(printf '%s' "${SESSION_TAG}" | tr '[:upper:]' '[:lower:]')" in
 esac
 
 # optional features: mandate (modes/roles), subagents, sandbox, REA, metrics
-unset LETS_CODE_MANDATE_ON LETS_CODE_ORCHESTRATOR_ON LETS_CODE_PLAN_ON LETS_CODE_SUBAGENTS_ON LETS_CODE_SANDBOX_ON LETS_CODE_SUBAGENT_DEPTH LETS_CODE_ROLE LETS_CODE_REA_PROVIDER LETS_CODE_REA_MODEL LETS_CODE_REA_AGENT LETS_CODE_METRICS_ON
+unset LETS_CODE_MANDATE_ON LETS_CODE_ORCHESTRATOR_ON LETS_CODE_PLAN_ON LETS_CODE_MODES_OFF LETS_CODE_SUBAGENTS_ON LETS_CODE_SANDBOX_ON LETS_CODE_SUBAGENT_DEPTH LETS_CODE_ROLE LETS_CODE_REA_PROVIDER LETS_CODE_REA_MODEL LETS_CODE_REA_AGENT LETS_CODE_METRICS_ON
 FEAT_DESC=""
 # footer: minimal by default; METRICS=true starts with the full one. The
 # size last picked with /metrics is where the next launch starts, ahead of
@@ -27324,9 +27337,11 @@ case "$(lc "${MANDATE}")" in
         unset LETS_CODE_MODE
         # without the mandate, plan mode alone: dormant until /plan or
         # ctrl+alt+p enters it (--no-mandate: none)
+        pi_write_mandate_extension
         if [ "${NO_MANDATE}" != true ]; then
-            pi_write_mandate_extension
             export LETS_CODE_PLAN_ON=1
+        else
+            export LETS_CODE_MODES_OFF=1   # /plan, /orchestration and /mode say they are off
         fi ;;
 esac
 case "$(lc "${SUBAGENTS}")" in

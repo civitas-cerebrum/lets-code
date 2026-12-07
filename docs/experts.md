@@ -183,7 +183,8 @@ regression      your suite again, run by the factory
 ```
 
 The test command (`how_to_run`) is the test runner's. Given in prose, the
-factory takes the quoted command that runs tests (`node --test`, `npm test`,
+factory takes the quoted command (a span in backticks before the text
+around it) that runs tests (`node --test`, `npm test`,
 `pytest`, ...), never a server, watcher or dev mode (`python3 -m
 http.server`, `npm start`, `vite`, ...), which would run the suite into its
 timeout; one that names only a server is refused, with why (`start` is for
@@ -242,8 +243,9 @@ Acceptance criteria:
 
 The factory checks the plan before anything runs: two to twelve stages, a
 `## Contract` section, acceptance criteria in every stage, an integration
-stage last. The test command (`how_to_run`) is checked once
-for all stages too. A plan that fails is refused with the format, so the model
+stage last. The test command (`how_to_run`) is required (every stage's
+tester and the regression between stages run it; for a new project, the
+command its first stage sets up) and is checked once for all stages. A plan that fails is refused with the format, so the model
 writes it again. With a UI you approve it (approve and start stage 1, edit,
 or stop). Then each stage is a factory run of its own, one after another,
 in the order written:
@@ -271,7 +273,8 @@ A stage committed unreviewed (a blocked run taken to the final approval,
 its later checks not run) is marked `UNREVIEWED` in `STAGES.md`, the
 reports and the next stages' tickets, and the next stage starts on it
 only on a decision: the user's, in a dialog, with a UI; else the plan waits
-for `resume` with decision `continue` (or `stop`). `/factory status`,
+for `resume` with decision `continue` (or `stop`; a stop is recorded in
+`STAGES.md` on the branch too). `/factory status`,
 `list` and `resume` know stage plans too: `/factory resume stages-<id>`
 (or a stage's run id) goes on with the plan, its checkpoints as dialogs. The state is
 `~/.pi/agent/lets-code-factory/stages-<id>/` (`stages.json`, `STAGES.md`).

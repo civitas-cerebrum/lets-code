@@ -36,7 +36,13 @@
   `LARGE_TASKS=orchestrate` without a UI switches only on a strong sign,
   with a line on stderr; detection also takes "I want/need …", "can you
   build …?", step by step, parts after a colon and a new game or app of
-  its own, and no longer takes "make the tool …" or "end to end tests"
+  its own, and no longer takes "make the tool …" or "end to end tests";
+  a plan without a test command (`how_to_run`) is refused; a plan stopped
+  after an unreviewed stage says so in `STAGES.md` on its branch; the
+  test command in prose is taken from its quoted spans first, the same on
+  every platform; more servers and watchers are told from test runners
+  (`make serve`, `flask --app x run`, `bundle exec rails s`, `cargo watch`,
+  `dotnet watch`, `ptw`, a server under `node_modules/.bin`)
 - the context window is discovered from llama.cpp's `llama-server` too
   (#137): its `/v1/models` gives the window as `meta.n_ctx` (the per-slot
   window it allocated, never `meta.n_ctx_train`), so a launch tracks the

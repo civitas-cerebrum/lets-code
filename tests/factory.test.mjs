@@ -425,6 +425,8 @@ const opts = (repo, extra = {}) => ({ ticket: readFileSync(join(repo, "TICKET.md
 		const live = "Serve statically, e.g. `python3 -m http.server 8080` in the repo root and open http://localhost:8080; tests via `node --test` (no dependencies).";
 		t("test command in prose: the test runner, not the server named first", await F.shellCommand(live, "x", fakeDeps(OK), work, true), "node --test");
 		t("test command in prose: npm test over npm start", await F.shellCommand("Start with `npm start`, test with `npm test`", "x", fakeDeps(OK), work, true), "npm test");
+		t("test command in prose whose first word is a program: the span, not the whole text (Git Bash finds Start as start)", await F.shellCommand("node apps start with `npm start`, test with `npm test`", "x", fakeDeps(OK), work, true), "npm test");
+		t("start command in prose whose first word is a program: the span", await F.shellCommand("node apps start with `npm start`", "x", fakeDeps(OK), work), "npm start");
 		t("test command in prose: a plain command that is no server is still taken", await F.shellCommand("run `make` then open the page", "x", fakeDeps(OK), work, true), "make");
 		let errS = ""; try { await F.shellCommand("python3 -m http.server 8080", "test command (how_to_run)", fakeDeps(OK), work, true); } catch (e) { errS = e.message; }
 		t("test command that is only a server: refused, with why", /names a server, which never ends .*give the test runner's command/.test(errS), true);
@@ -432,8 +434,8 @@ const opts = (repo, extra = {}) => ({ ticket: readFileSync(join(repo, "TICKET.md
 		t("test command in prose naming only servers: refused", /names a server/.test(errS2), true);
 		t("the start command may be a server", await F.shellCommand("python3 -m http.server 8080", "start command", fakeDeps(OK), work), "python3 -m http.server 8080");
 		t("servers and runners told apart", [F.SERVER.test("vite"), F.SERVER.test("vite build"), F.SERVER.test("vitest run"), F.SERVER.test("npm run dev"), F.SERVER.test("npm test"), F.SERVER.test("flask run"), F.SERVER.test("jest --watch"), F.SERVER.test("go test ./..."), F.SERVER.test("cargo test")], [true, false, false, true, false, true, true, false, false]);
-		const servers = ["python3 -m http.server 8080", "npx serve .", "npm start", "npm run dev", "yarn preview", "vite", "vite --port 3000", "flask run", "python manage.py runserver", "uvicorn app:app", "jest --watchAll", "npm run test:watch", "cd web && npm run dev", "node server.js &", "docker compose up"];
-		const runners = ["npm run start:test", "npm run dev:test", "npm run serve-tests", "npx serve-test-runner", "pytest -k \"not uvicorn\"", "vite build", "vitest run", "node --test", "npm test", "go test ./...", "cargo test", "python3 -m unittest -v", "make check", "cd web && npm test"];
+		const servers = ["python3 -m http.server 8080", "npx serve .", "npm start", "npm run dev", "yarn preview", "vite", "vite --port 3000", "flask run", "python manage.py runserver", "uvicorn app:app", "jest --watchAll", "npm run test:watch", "make serve", "flask --app x run", "flask --app=x --debug run", "bundle exec rails s", "npx --yes http-server", "./node_modules/.bin/serve", "node_modules/.bin/http-server -p 8080", "cargo watch -x test", "dotnet watch test", "ptw", "pytest-watch -- -q", "cd web && npm run dev", "node server.js &", "docker compose up"];
+		const runners = ["npm run start:test", "npm run dev:test", "npm run serve-tests", "npx serve-test-runner", "pytest -k \"not uvicorn\"", "make test", "make", "flask --app x routes", "cargo test", "dotnet test", "vite build", "vitest run", "node --test", "npm test", "go test ./...", "cargo test", "python3 -m unittest -v", "make check", "cd web && npm test"];
 		t("SERVER: servers and watchers", servers.filter((c) => !F.SERVER.test(c)), []);
 		t("SERVER: test runners, whatever words their arguments hold", runners.filter((c) => F.SERVER.test(c)), []);
 		let err4 = ""; try { await F.shellCommand("Run the tests the usual way, with `pytest ((` maybe", "x", fakeDeps(OK), work); } catch (e) { err4 = e.message; }
@@ -741,7 +743,9 @@ export function renderBrief(s, b) { return "Brief for the " + s.name + " expert.
 	selects.length = 0;
 	const sp0 = await fm.runExpert({ stages: "## Stage 1: Integration\nAcceptance criteria:\n1. a" }, ctx);
 	t("expert, stages: a broken plan is refused with the format, nothing runs", [sp0.isError, sp0.text.startsWith("Nothing ran: the stage plan has 1 stage"), sp0.text.includes(F.STAGE_FORMAT), selects.length], [true, true, true, 0]);
-	const spNo = await fm.runExpert({ stages: PLAN3 }, { ...ctx, ui: { ...ui, select: async (title, o) => { selects.push(title.split("\n")[0]); return "Stop"; } } });
+	const spNone = await fm.runExpert({ stages: PLAN3 }, ctx);
+	t("expert, stages: a plan without how_to_run is refused before the user is asked, nothing runs", [spNone.isError, spNone.text, selects.length], [true, `Nothing ran: ${F.NO_SUITE}`, 0]);
+	const spNo = await fm.runExpert({ stages: PLAN3, how_to_run: "grep -q ok src/a.txt" }, { ...ctx, ui: { ...ui, select: async (title, o) => { selects.push(title.split("\n")[0]); return "Stop"; } } });
 	t("expert, stages: the user is asked to approve the plan; a stop runs nothing", [selects.at(-1), spNo.isError, /did not approve the stage plan/.test(spNo.text)], ["Stage plan: 3 stages, each its own software-factory run, one after another", true, true]);
 	const sp = await fm.runExpert({ stages: PLAN3, how_to_run: "grep -q ok src/a.txt" }, ctx, undefined, () => {}, "call-90");
 	const seqId = /^stage plan (stages-\S+):/.exec(sp.text)?.[1];
@@ -817,6 +821,8 @@ export function renderBrief(s, b) { return "Brief for the " + s.name + " expert.
 	const before = F.listRuns(root).length;
 	const srv = await F.startStages({ plan: PLAN3, repo, howToRun: "Serve with `python3 -m http.server 8080`", root }, fd).then(() => "ran", (e) => e.message);
 	t("stages: a test command that is a server is refused before the plan is made", [/names a server/.test(srv), F.listRuns(root).length], [true, before]);
+	const nStages = F.listStages(root).length;
+	t("stages: a plan without a test command is refused before it is made", [await F.startStages({ plan: PLAN3, repo, root }, fd).then(() => "ran", (e) => e.message), F.listStages(root).length], [F.NO_SUITE, nStages]);
 	t("stages: refused before anything runs", await F.startStages({ plan: "## Stage 1: x", repo, root }, fd).then(() => "ran", (e) => e.message), "the stage plan has 1 stage: a stage plan has two or more (one ticket goes as brief ticket)");
 }
 {
@@ -841,7 +847,7 @@ export function renderBrief(s, b) { return "Brief for the " + s.name + " expert.
 	const repo = makeRepo("stages-fail"); const fd = fakeDeps({ ...OK, build: [dev], judge }); fd.checkpoint = F.orchestrated();
 	const real = fd.exec; let breakIt = true; fd.exec = (cmd, cwd, ms) => (breakIt && /worktree add/.test(cmd) ? Promise.resolve({ code: 1, out: "fatal: injected", stdout: "" }) : real(cmd, cwd, ms));
 	const err = await F.startStages({ plan: PLAN3, repo, howToRun: "grep -q ok src/a.txt", root }, fd).then(() => "", (e) => e.message);
-	const Sf = F.listStages(root).find((S) => S.repo === repo);
+	const Sf = F.listStages(root).find((S) => /injected/.test(S.stages[0].error ?? ""));   // by its error: the repo's path reads otherwise on Windows (8.3 names)
 	t("stages: a stage that cannot start leaves no run, keeps the error, stops the plan", [/injected/.test(err), Sf.status, Sf.stages[0].status, Sf.stages[0].run, /injected/.test(Sf.stages[0].error), /could not start/.test(F.stagesReport(Sf, null))], [true, "stopped", "pending", undefined, true, true]);
 	breakIt = false;
 	const Lf = await F.continueStages(Sf, fd, { root });
@@ -858,7 +864,9 @@ export function renderBrief(s, b) { return "Brief for the " + s.name + " expert.
 	t("stages: an unreviewed stage is marked, and the next one waits for a decision", [L.unreviewed, S.status, S.stages.map((p) => p.status), S.stages[0].unreviewed, !!S.stages[1].run], [true, "waiting", ["done", "pending", "pending"], true, false]);
 	t("stages: UNREVIEWED in STAGES.md and the report, with the call that decides", [/Stage 1, Core: done \(UNREVIEWED/.test(doc), /waiting for a decision/.test(F.stagesReport(S, L)), F.stagesReport(S, L).includes(`resume: "${S.id}", decision: "continue | stop"`)], [true, true, true]);
 	const asked = []; const no = await F.stepStages(F.loadStages(S.id, root), F.loadLedger(S.stages[0].run, root), fd, { root, ask: async (q) => { asked.push(q); return false; } });
+	const docNo = git(repo, "show", `${S.branch}:STAGES.md`);
 	t("stages: with a UI the user is asked; no stops the plan", [/committed unreviewed/.test(asked[0] ?? ""), F.loadStages(S.id, root).status], [true, "stopped"]);
+	t("stages: stopped there, STAGES.md on the branch says so: stage 1 done UNREVIEWED, the plan stopped", [/Stage 1, Core: done \(UNREVIEWED/.test(docNo), /stopped/i.test(docNo), git(repo, "log", "-1", "--format=%s", S.branch)], [true, true, "stages: stopped after stage 1, committed unreviewed"]);
 	const S2 = F.loadStages(S.id, root); S2.status = "waiting"; F.saveStages(S2, root);
 	const L2 = await F.continueStages(S2, fd, { root, go: true });
 	t("stages: decision continue starts the next stage, and its ticket says what it builds on", [S2.status, S2.stages[1].status, /UNREVIEWED: committed from a blocked run.*check what you build on/.test(F.loadLedger(S2.stages[1].run, root).ticket), L2.id === S2.stages[2].run], ["done", "done", true, true]);

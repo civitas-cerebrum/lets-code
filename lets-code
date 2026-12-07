@@ -11655,7 +11655,7 @@ const sq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 // and subcommand, never by words in its arguments (`pytest -k "not
 // uvicorn"` runs tests); a script name counts whole (`npm run start:test`
 // is a test script), watchers count wherever their flag is.
-const SERVER_CMD = /^(?:\S+=\S*\s+)*(?:(?:python[\d.]*|py)\s+-m\s+(?:http\.server|SimpleHTTPServer)(?:\s|$)|(?:npx\s+(?:-y\s+)?)?(?:serve|http-server|live-server|browser-sync)(?:\s|$)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:start|dev|serve|preview)(?:\s|$)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?[\w:.-]*watch[\w:.-]*(?:\s|$)|(?:npx\s+)?vite(?:\s+(?:dev|serve|preview))?(?:\s+-.*)?$|flask\s+run(?:\s|$)|python[\d.]*\s+manage\.py\s+runserver(?:\s|$)|(?:uvicorn|gunicorn|nodemon)(?:\s|$)|(?:bin\/)?rails\s+s(?:erver)?(?:\s|$)|(?:npx\s+)?next\s+(?:dev|start)(?:\s|$)|php\s+-S\s|(?:bundle\s+exec\s+)?jekyll\s+serve|hugo\s+server|docker(?:-|\s+)compose\s+up(?:\s|$))/i;
+const SERVER_CMD = /^(?:\S+=\S*\s+)*(?:(?:python[\d.]*|py)\s+-m\s+(?:http\.server|SimpleHTTPServer)(?:\s|$)|(?:npx\s+(?:(?:-y|--yes)\s+)?|(?:\.\/)?node_modules\/\.bin\/)?(?:serve|http-server|live-server|browser-sync)(?:\s|$)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?(?:start|dev|serve|preview)(?:\s|$)|(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?[\w:.-]*watch[\w:.-]*(?:\s|$)|(?:npx\s+)?vite(?:\s+(?:dev|serve|preview))?(?:\s+-.*)?$|flask\s+(?:--?[\w-]+(?:[\s=](?!run\b)\S+)?\s+)*run(?:\s|$)|python[\d.]*\s+manage\.py\s+runserver(?:\s|$)|(?:uvicorn|gunicorn|nodemon)(?:\s|$)|(?:bundle\s+exec\s+)?(?:bin\/)?rails\s+s(?:erver)?(?:\s|$)|make\s+(?:serve|server|dev|start|watch)(?:\s|$)|(?:cargo|dotnet)\s+watch(?:\s|$)|(?:ptw|pytest-watch)(?:\s|$)|(?:npx\s+)?next\s+(?:dev|start)(?:\s|$)|php\s+-S\s|(?:bundle\s+exec\s+)?jekyll\s+serve|hugo\s+server|docker(?:-|\s+)compose\s+up(?:\s|$))/i;
 export const SERVER = { test: (cmd: string): boolean => /\s--watch(?:All)?\b|\s&\s*$/.test(` ${cmd}`) || cmd.split(/&&|\|\||;|\|/).some((c) => SERVER_CMD.test(c.trim())) };
 export const TEST_RUNNER = /(\btest(s|ing)?\b|\bpytest\b|\bunittest\b|\bjest\b|\bvitest\b|\bmocha\b|\bava\b|\brspec\b|\bphpunit\b|\bctest\b|\bbats\b|\btox\b|\bnox\b|\bcheck\b|--test\b|_test\.|\.test\.|\bspec\b)/i;
 // test: the test command (how_to_run): a server is never taken for it, a
@@ -11666,10 +11666,13 @@ export async function shellCommand(cmd: string, what: string, deps: Deps, cwd: s
 	const program = async (c: string) => { const w = c.trim().split(/\s+/)[0] ?? ""; return /^[({]|=|\//.test(w) || (await deps.exec(`command -v ${sq(w)}`, cwd)).code === 0; };
 	const parses = async (c: string) => (await deps.exec(`bash -n -c ${sq(c)}`, cwd)).code === 0 && (await program(c));
 	if (!cmd.trim()) return "";
-	// the candidates in order: the whole text, without a remark after it, then
-	// each quoted span in prose ("Run `python3 -m unittest -v` in the repo root")
+	// the candidates in order: each quoted span in prose ("Run `python3 -m
+	// unittest -v` in the repo root"), then the whole text, then without a remark
+	// after it. Spans first: prose around them can parse too, where its first word
+	// is a program (Git Bash on Windows finds "Start" as start: names there match
+	// in any case)
 	const bare = cmd.replace(/\s+\([^()]*\)\s*$/, "").trim();
-	const all = [...new Set([cmd.trim(), bare, ...[...cmd.matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim())])];
+	const all = [...new Set([...[...cmd.matchAll(/`([^`\n]+)`/g)].map((m) => m[1].trim()), cmd.trim(), bare])];
 	const ok: string[] = [];
 	for (const c of all) if (await parses(c)) { if (!test) return c; ok.push(c); }
 	if (!ok.length) throw new Error(`the ${what} is not a shell command that parses: ${short(cmd, 200)}`);
@@ -11941,7 +11944,7 @@ const stageLine = (p: StagePart, i: number) => `Stage ${i + 1}, ${p.title}: ${p.
 export const stageHeadings = (text: string): number => (text || "").split(/\r?\n/).filter((l) => /^#{1,4}\s*(?:\*\*)?(?:stage|phase)\s*\d+/i.test(l.trim())).length;
 // STAGES.md: the progress, then the plan as agreed
 export function stagesDoc(S: Stages): string {
-	return `# Stage plan\n\nThe software factory builds these stages in order, one run each, each on the commits of the ones before (stage plan ${S.id}). It keeps the progress below up to date.\n\n## Progress\n${S.stages.map((p, i) => `- [${p.status === "done" ? "x" : " "}] ${stageLine(p, i)}${p.summary ? `\n  delivered: ${p.summary}` : ""}`).join("\n")}\n\n## Plan\n\n${S.plan.trim()}\n`;
+	return `# Stage plan\n\nThe software factory builds these stages in order, one run each, each on the commits of the ones before (stage plan ${S.id}). It keeps the progress below up to date.\n\n## Progress\n${S.stages.map((p, i) => `- [${p.status === "done" ? "x" : " "}] ${stageLine(p, i)}${p.summary ? `\n  delivered: ${p.summary}` : ""}`).join("\n")}\n${(S.status === "stopped" || S.status === "waiting") && S.note ? `\nThe plan is ${S.status}: ${S.note}.\n` : ""}\n## Plan\n\n${S.plan.trim()}\n`;
 }
 // a stage's ticket: its part of the plan, the contract, the goal, and what came before
 export function stageTicket(S: Stages, i: number): string {
@@ -11970,6 +11973,12 @@ async function noteStages(S: Stages, deps: Deps, root: string, what: string): Pr
 	const tree = await git(`${env} ${GIT} write-tree`);
 	S.head = await git(`${GIT}${await ident(S.repo, deps)} commit-tree ${tree} -p ${S.head} -m ${sq(`stages: ${what}`)}`);
 	await git(`git update-ref refs/heads/${S.branch} ${S.head}${old ? ` ${old}` : ""}`);   // only from where it was
+}
+// the plan stopped after a stage committed unreviewed: STAGES.md on the branch says so too
+async function stopUnreviewed(S: Stages, deps: Deps, root: string): Promise<void> {
+	S.status = "stopped"; S.note = `stopped after stage ${S.current}, committed unreviewed`;
+	try { await noteStages(S, deps, root, `stopped after stage ${S.current}, committed unreviewed`); } catch (e) { S.note += ` (${short(e instanceof Error ? e.message : String(e), 200)})`; }
+	saveStages(S, root, (deps.now ?? Date.now)());
 }
 // what a committed stage delivered, for the stages after it: its files and the developer's report, short
 async function delivered(L: Ledger, deps: Deps): Promise<string> {
@@ -12006,7 +12015,7 @@ export async function stepStages(S: Stages, L: Ledger | null, deps: Deps, o: Sta
 		const prev = S.stages[S.current - 1];
 		if (prev?.unreviewed && !prev.accepted) {
 			const yes = go || (await o.ask?.(`Stage ${S.current} (${prev.title}) was committed unreviewed: its run was blocked and taken to the final approval, so its later checks did not run. Start stage ${S.current + 1} (${S.stages[S.current].title}) on it anyway?`));
-			if (yes === false) { S.status = "stopped"; S.note = `stopped after stage ${S.current}, committed unreviewed`; saveStages(S, root, now()); return L; }
+			if (yes === false) { await stopUnreviewed(S, deps, root); return L; }
 			if (yes !== true) {
 				S.status = "waiting"; S.note = `stage ${S.current} (${prev.title}) was committed unreviewed (its later checks did not run): stage ${S.current + 1} starts only on decision continue`;
 				await noteStages(S, deps, root, `stage ${S.current} committed unreviewed: waiting for a decision`); saveStages(S, root, now()); return L;
@@ -12042,6 +12051,8 @@ export async function continueStages(S: Stages, deps: Deps, o: StageOpts = {}): 
 	return stepStages(S, L0.status === "done" ? L0 : await resumeRun(L0.id, deps, root), deps, o);
 }
 // a new stage plan: its branch from the repo's HEAD, then the first stage
+// every stage's checks and the regression between stages run the test suite: a plan without one is refused
+export const NO_SUITE = "a stage plan needs how_to_run, the command that runs the tests: every stage's tester and the regression check between stages run it (for a new project, the command its first stage sets up, such as node --test or python3 -m pytest)";
 export async function startStages(o: { plan: string; repo: string; howToRun?: string; start?: string; constraints?: string } & StageOpts, deps: Deps): Promise<{ S: Stages; L: Ledger | null }> {
 	const parsed = parseStages(o.plan); if (typeof parsed === "string") throw new Error(`the stage plan ${parsed}`);
 	const now = (deps.now ?? Date.now)(); const root = o.root ?? factoryRoot();
@@ -12050,6 +12061,7 @@ export async function startStages(o: { plan: string; repo: string; howToRun?: st
 	if (top.code !== 0) throw new Error(`${o.repo} is not a git repository, and has files: make it one first, or give a new or empty folder for a new project`);
 	const repo = so(top).trim(); const base = so(await deps.exec(`git rev-parse HEAD`, repo)).trim();
 	// the commands checked once, before the plan is made: every stage runs them
+	if (!(o.howToRun ?? "").trim()) throw new Error(NO_SUITE);
 	const howToRun = await shellCommand(o.howToRun ?? "", "test command (how_to_run)", deps, repo, true);
 	const start = await shellCommand(o.start ?? "", "start command", deps, repo);
 	let id = `stages-${newId(now)}`; for (let i = 0; i < 20 && existsSync(join(root, id)); i++) id = `stages-${newId(now)}`;
@@ -12109,7 +12121,7 @@ export async function runExpert(brief: Record<string, unknown>, ctx: any, signal
 		const run = S0.stages[S0.current]?.run;
 		if (S0.status === "waiting") {
 			const d = v("decision").toLowerCase();
-			if (d === "stop") { S0.status = "stopped"; S0.note = `stopped after stage ${S0.current}, committed unreviewed`; saveStages(S0); return { text: stagesReport(S0, null), isError: false }; }
+			if (d === "stop") { await stopUnreviewed(S0, await sessionDeps(ctx, signal, progress, callId), factoryRoot()); return { text: stagesReport(S0, null), isError: false }; }
 			if (d !== "continue") return { text: `Nothing ran: the stage plan waits for decision continue or stop.\n\n${stagesReport(S0, null)}`, isError: true };
 			planOn = { S: S0, go: true }; id = "";
 		} else if (!run || !loadLedger(run)) { planOn = { S: S0, go: true }; id = ""; }
@@ -12136,6 +12148,7 @@ export async function runExpert(brief: Record<string, unknown>, ctx: any, signal
 		for (;;) {
 			const p = parseStages(plan);
 			if (typeof p === "string") return { text: `Nothing ran: the stage plan ${p}. ${STAGE_FORMAT}`, isError: true };
+			if (!howToRun.trim()) return { text: `Nothing ran: ${NO_SUITE}`, isError: true };
 			// the user approves the stage plan where someone can be asked
 			if (!ctx?.hasUI || typeof ctx?.ui?.select !== "function") break;
 			const c = await ctx.ui.select(`Stage plan: ${p.stages.length} stages, each its own software-factory run, one after another\n\n${p.stages.map((x, i) => `${i + 1}. ${x.title}`).join("\n")}\n\nContract:\n${short(p.contract, 600)}`, ["Approve and start stage 1", "Edit", "Stop"]);

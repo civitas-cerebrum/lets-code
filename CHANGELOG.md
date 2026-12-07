@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- a session keeps its mode, model and thinking level across session
+  switches (#132): opening a subagent's session and coming back, `/resume`,
+  `/fork` and `/reload` no longer drop orchestration or plan mode to the
+  launch's (with the footer's `mode:` gone), a model picked with `/model` is
+  no longer replaced by the launch's, and "Allow for this session" answers
+  hold; pi's defaults are not changed
+
 ## 0.1.1
 
 - compaction of the self-hosted model starts at 80 % of its context window

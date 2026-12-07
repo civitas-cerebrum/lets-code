@@ -73,7 +73,7 @@ const ok = (name) => `export default function (pi) { globalThis.__loaded.push(${
 }
 {
 	const r = await load({}, true);
-	t("no modules: nothing loads, nothing reported", [r.loaded, r.notes, r.handlers.session_start], [[], [], undefined]);
+	t("no modules: nothing loads, nothing reported (the one session_start: the model put back on a switch)", [r.loaded, r.notes, r.handlers.session_start?.length], [[], [], 1]);
 }
 {
 	const r = await load({ "footer.ts": ok("footer"), "footer/index.ts": ok("footer-dir") }, true);
@@ -131,6 +131,51 @@ const ok = (name) => `export default function (pi) { globalThis.__loaded.push(${
 	await m.default({ on() {}, registerCommand: (name, c) => { subCommands[name] = c; } });
 	t("extensions: not in a subagent", "extensions" in subCommands, false);
 	delete process.env.LETS_CODE_SUBAGENT_DEPTH;
+}
+
+// #132: a session switched to gets its own model and thinking level back.
+// pi opens it with the launch's --model; the session's entries say what it had
+{
+	const r = await load({ "subagents.ts": `export default function (pi) { pi.on("session_start", () => { globalThis.__loaded.push("subagents start"); }); }\n` }, true);
+	const m = r.mod;
+	const branch = [{ type: "model_change", provider: "lets-code", modelId: "launch" }, { type: "thinking_level_change", thinkingLevel: "medium" },
+		{ type: "message" }, { type: "model_change", provider: "lets-code", modelId: "picked" }, { type: "thinking_level_change", thinkingLevel: "high" }, { type: "message" }];
+	t("#132 ownSelection: the last model and level picked", (({ provider, modelId, level }) => ({ provider, modelId, level }))(m.ownSelection(branch)), { provider: "lets-code", modelId: "picked", level: "high" });
+	t("#132 ownSelection: none", m.ownSelection([{ type: "message" }]), {});
+	const models = { "lets-code/launch": { provider: "lets-code", id: "launch" }, "lets-code/picked": { provider: "lets-code", id: "picked" } };
+	const fake = (file, b = branch) => {
+		const st = { model: models["lets-code/launch"], level: "low", calls: [] };
+		const pi = { setModel: async (x) => { st.calls.push(`model ${x.id}`); st.model = x; st.level = "off"; return true; }, getThinkingLevel: () => st.level, setThinkingLevel: (l) => { st.calls.push(`thinking ${l}`); st.level = l; } };
+		const ctx = { get model() { return st.model; }, modelRegistry: { find: (p, id) => models[`${p}/${id}`] }, sessionManager: { getSessionFile: () => file, getBranch: () => b } };
+		return { st, pi, ctx };
+	};
+	const main = join(work, "sessions", "main.jsonl");
+	for (const reason of ["resume", "fork"]) {
+		const f = fake(main); await m.restoreSelection(f.pi, { reason }, f.ctx);
+		t(`#132 ${reason}: the session's model, then its level (after the model's)`, [f.st.calls, f.st.model.id, f.st.level], [["model picked", "thinking high"], "picked", "high"]);
+	}
+	for (const reason of ["startup", "new", "reload", undefined]) {
+		const f = fake(main); await m.restoreSelection(f.pi, { reason }, f.ctx);
+		t(`#132 ${reason ?? "no reason"}: left to pi (the launch's, or the session as it is)`, f.st.calls, []);
+	}
+	const same = fake(main, branch.slice(0, 2)); await m.restoreSelection(same.pi, { reason: "resume" }, same.ctx);
+	t("#132 resume, the launch's model already: only the level", same.st.calls, ["thinking medium"]);
+	const gone = fake(main, [{ type: "model_change", provider: "lets-code", modelId: "removed" }]); await m.restoreSelection(gone.pi, { reason: "resume" }, gone.ctx);
+	t("#132 resume, a model no longer there: the launch's stays", gone.st.calls, []);
+	for (const f of [join(work, "agent", "lets-code-runs", "s1", "r1.view.jsonl"), join(work, "agent", "lets-code-runs", "s1", "r1.pi.jsonl")]) {
+		const v = fake(f); await m.restoreSelection(v.pi, { reason: "resume" }, v.ctx);
+		t(`#132 a subagent's session (${f.split(/[\\/]/).pop()}): the view's to set, not touched here`, v.st.calls, []);
+	}
+	// after the modules' own session_start: the subagent view knows the main session is open
+	const order = [];
+	globalThis.__loaded = [];
+	const f = fake(main); f.pi.on = (ev, h) => { (f.pi.h ??= {})[ev] = [...(f.pi.h[ev] ?? []), h]; };
+	const dir = join(work, "order"); mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "index.ts"), src);
+	writeFileSync(join(dir, "subagents.ts"), `export default function (pi) { pi.on("session_start", () => { globalThis.__loaded.push("subagents start"); }); }\n`);
+	const om = await import(pathToFileURL(join(dir, "index.ts")).href); await om.default(f.pi);
+	const setModel = f.pi.setModel; f.pi.setModel = async (x) => { order.push([...globalThis.__loaded]); return setModel(x); };
+	for (const h of f.pi.h.session_start) await h({ reason: "resume" }, f.ctx);
+	t("#132 restored after the modules' session_start", order, [["subagents start"]]);
 }
 
 rmSync(work, { recursive: true, force: true });

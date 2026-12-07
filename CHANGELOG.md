@@ -15,6 +15,16 @@
   the session ends and can no longer throw
 - `/reload` while a subagent is shown in place keeps it on screen, and back
   in the main session pi's queued messages and status lines show again
+- a session keeps its mode, model and thinking level across session
+  switches (#132): opening a subagent's session and coming back, `/resume`,
+  `/fork` and `/reload` no longer drop orchestration or plan mode to the
+  launch's (with the footer's `mode:` gone), a model picked with `/model` is
+  no longer replaced by the launch's, and "Allow for this session" answers
+  hold; pi's defaults are not changed
+- with `--no-mandate`, `/plan`, `/orchestration` and `/mode` say that modes are
+  off and how to get them back, instead of reaching the model as text; the
+  model is told it cannot switch mode, after a session said it had turned
+  orchestration on when nothing had changed
 
 ## 0.1.1
 

@@ -107,7 +107,8 @@
 #                                factory run switches into it on its own
 #                                (--orchestrator: the old name, still taken)
 #   lets-code --no-mandate       launch without the mandate (modes) extension,
-#                                and without orchestration or /plan
+#                                and without orchestration or /plan (those
+#                                commands then say they are off)
 #   lets-code --subagents | --no-subagents   the subagent tool on/off (default on)
 #   lets-code --subagent-timeout <s>   how long each subagent or expert task may
 #                                run (default 5400 = 90 min, 0 = no limit; /subagent-timeout in a session)
@@ -1510,6 +1511,37 @@ function registerExtensions(pi: ExtensionAPI) {
 	});
 }
 
+// A session's own model and thinking level after a switch (#132). pi opens
+// the session it switches to (the subagent view's way back, /resume, /fork)
+// with the launch's options, and lets-code launches pi with --model: the
+// launch's model won over the one the session had picked with /model, and its
+// thinking level was clamped to that model. Both are put back from the
+// session's own entries (its last model_change and thinking_level_change),
+// as pi records them; pi's defaults (settings.json) are left as they are.
+export function ownSelection(branch: any[]): { provider?: string; modelId?: string; level?: string } {
+	const out: { provider?: string; modelId?: string; level?: string } = {};
+	for (let i = (branch ?? []).length - 1; i >= 0 && !(out.modelId && out.level); i--) {
+		const e = branch[i];
+		if (!out.modelId && e?.type === "model_change" && e.provider && e.modelId) { out.provider = String(e.provider); out.modelId = String(e.modelId); }
+		if (!out.level && e?.type === "thinking_level_change" && typeof e.thinkingLevel === "string") out.level = e.thinkingLevel;
+	}
+	return out;
+}
+// a subagent's session, or the subagent view's copy of it: the view's to set
+const RUN_SESSION = /[\\/]lets-code-runs[\\/][^\\/]+[\\/][^\\/]+\.(pi|view)\.jsonl$/;
+export async function restoreSelection(pi: any, e: any, ctx: any): Promise<void> {
+	if (e?.reason !== "resume" && e?.reason !== "fork") return;   // startup and /new: the launch's; /reload keeps the session
+	const sm = ctx?.sessionManager;
+	if (RUN_SESSION.test(String(sm?.getSessionFile?.() ?? ""))) return;
+	const own = ownSelection(sm?.getBranch?.() ?? []);
+	const now = ctx?.model;
+	if (own.modelId && !(now?.provider === own.provider && now?.id === own.modelId)) {
+		const m = ctx?.modelRegistry?.find?.(own.provider, own.modelId);
+		if (m) { try { await pi.setModel(m); } catch { /* no key for it now: the launch's model stays */ } }
+	}
+	if (own.level && pi.getThinkingLevel?.() !== own.level) { try { pi.setThinkingLevel?.(own.level); } catch { /* the level stays */ } }
+}
+
 export default async function (pi: ExtensionAPI) {
 	const failed: string[] = [];
 	if (Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") === 0 && !process.env.LETS_CODE_OUTSIDE_OF) {
@@ -1527,6 +1559,10 @@ export default async function (pi: ExtensionAPI) {
 			failed.push(`${name} (${e instanceof Error ? e.message : String(e)})`);
 		}
 	}
+	// after the modules' own session_start (registered first): the subagent
+	// view knows by then that the main session is on screen, and does not pass
+	// the model change on to the child it showed
+	pi.on("session_start", async (e: any, ctx: any) => { try { await restoreSelection(pi, e, ctx); } catch { /* never fatal */ } });
 	if (failed.length === 0) return;
 	const msg = `lets-code: ${failed.length === 1 ? "feature" : "features"} not loaded: ${failed.join("; ")}. The others are running.`;
 	pi.on("session_start", (_e: unknown, ctx: { hasUI?: boolean; ui?: { notify(m: string, t?: string): void } }) => {
@@ -7428,6 +7464,13 @@ export const modeName = (n: string) => (n === "orchestrator" ? "orchestration" :
 // With the mandate off, plan mode too (LETS_CODE_PLAN_ON, set unless
 // --no-mandate): dormant until /plan or ctrl+alt+p enters it.
 const PLAN = !ACTIVE && process.env.LETS_CODE_PLAN_ON === "1";
+// --no-mandate (LETS_CODE_MODES_OFF=1): no modes at all. /plan, /orchestration
+// and /mode still answer, with why and how to get them back: an unknown slash
+// command would reach the model as text, and the model, told to "turn on
+// orchestration", was seen saying it had done it while nothing had changed
+const MODES_OFF = !ACTIVE && !ORCHESTRATOR && !PLAN && process.env.LETS_CODE_MODES_OFF === "1";
+const MODES_OFF_TEXT = "Modes are off in this session: it was started with --no-mandate, so plan, orchestration and the other modes do not exist here. To use them, quit and start lets-code again without --no-mandate (lets-code --continue picks this conversation up again).";
+const MODES_OFF_SECTION = "Modes (plan, orchestration and the rest) are off in this session: it was started with --no-mandate. You cannot switch mode. If the user asks for a mode, say it is off here and that they can start lets-code again without --no-mandate to get it; never say a mode is on.";
 const AGENT_DIR = lcwNative(process.env.PI_CODING_AGENT_DIR) || join(lcwHome(), ".pi", "agent");
 const LOG = lcwNative(process.env.LETS_CODE_MANDATE_LOG) || join(AGENT_DIR, "lets-code-mandate.log");
 // the model's mode switches: asked first ("ask", the default) or made at
@@ -7806,8 +7849,17 @@ export function mcpDecision(role: Role, tool: string): Decision {
 // "!name" in the list excludes that agent, even with "*"
 export function mayDispatch(role: Role, agent: string): boolean { return !role.dispatch || (!role.dispatch.includes(`!${agent}`) && (role.dispatch.includes("*") || role.dispatch.includes(agent))); }
 const short = (s: string, n = 190) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+// what a session's mode is kept as (see "The mode is the session's" below)
+interface Kept { on: boolean; roleName: string; before: string; planFrom: string; allowed: Set<string> }
+// a subagent's session file, or the subagent view's copy of it
+const VIEW_COPY = /[\\/]lets-code-runs[\\/][^\\/]+[\\/][^\\/]+\.(pi|view)\.jsonl$/;
 
 export default function (pi: ExtensionAPI) {
+	if (MODES_OFF && !(Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0)) {
+		for (const name of ["plan", "orchestration", "mode"]) pi.registerCommand(name, { description: "Off in this session (started with --no-mandate)", handler: async (_args, ctx) => { if (ctx.hasUI) ctx.ui.notify(MODES_OFF_TEXT, "warning"); else console.log(MODES_OFF_TEXT); } });
+		pi.on("before_agent_start", async (event: any) => { const sections = event?.systemPromptOptions?.sections; if (sections && typeof sections === "object") sections.lets_code_modes_off = MODES_OFF_SECTION; return undefined; });
+		return;
+	}
 	if (!ACTIVE && !ORCHESTRATOR && !PLAN) return;
 	const subagentDepth = Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") || 0;
 	if (!ACTIVE && subagentDepth > 0) return;
@@ -7822,6 +7874,17 @@ export default function (pi: ExtensionAPI) {
 	let cwd = process.cwd();
 	let savedTools: string[] | null = null;   // the active tools before a role with an allowlist
 	let lastSet: string[] | null = null;      // what that allowlist left active
+	// The mode is the session's. pi loads this module again on every session
+	// switch (the subagent view, /resume, /fork) and on /reload, and the state
+	// above would start over at the launch's mode: a session in orchestration
+	// came back in yolo (#132). So it is kept per process (on globalThis), by
+	// session file, and taken up again in session_start; the active tools are
+	// not kept (the new session's pi has its own), apply sets them again.
+	// A subagent's session opened in the view is a copy shown by this process:
+	// it has the mode of the main session it was opened from.
+	const kept = ((globalThis as any)[Symbol.for("lets-code.mandate")] ??= { byFile: new Map<string, Kept>(), home: "" }) as { byFile: Map<string, Kept>; home: string };
+	let key = "";
+	const keep = () => { if (key) kept.byFile.set(key, { on, roleName, before, planFrom, allowed: allowedForSession }); };   // "": no file, no id: not kept
 
 	const log = (event: string, detail: Record<string, unknown>) => {
 		try { mkdirSync(dirname(LOG), { recursive: true }); appendFileSync(LOG, JSON.stringify({ t: Date.now(), role: roleName, event, ...detail }) + "\n"); } catch { /* never fatal */ }
@@ -7846,6 +7909,7 @@ export default function (pi: ExtensionAPI) {
 			lastSet = savedTools.filter((t) => allowed.has(t)); pi.setActiveTools(lastSet);
 		} else if (savedTools) { pi.setActiveTools([...new Set([...savedTools, ...late()])]); savedTools = null; lastSet = null; }
 		if (ctx?.hasUI) ctx.ui.setStatus("mandate", role.bypass ? "mode: yolo" : `mode: ${role.label ?? name}`);
+		keep();
 		if (announce) { pi.events.emit("lets-code:mode", { role: name, network: role.network ?? "on", bypass: !!role.bypass, sandbox: role.sandbox ?? {}, ...(on ? {} : { off: true }) }); if (prev !== name) log("mode", { from: prev, to: name }); }
 	}
 	// orchestration there to hand a plan to: the experts on, and the role (with
@@ -7866,13 +7930,14 @@ export default function (pi: ExtensionAPI) {
 			+ (ui ? "" : " No one can be asked in this session: agree the ticket yourself from the request (the request word for word, plus your decisions), and decide what you would ask about.");
 	};
 	const promptOf = (name: string) => (manifest.roles[name]?.prompt ?? "") + (name === "plan" && canOrchestrate() ? PLAN_FOR_ORCHESTRATION + sized() : "") + (name === "orchestration" ? orchestrating() : "");
-	function reload(ctx: ExtensionContext | undefined) {
+	// restored: the session's own mode, taken up again (not the launch's)
+	function reload(ctx: ExtensionContext | undefined, restored = false) {
 		try { manifest = loadManifest(cwd, typeof (ctx as any)?.isProjectTrusted === "function" ? ctx!.isProjectTrusted() : !!(ctx as any)?.isProjectTrusted, (m) => warn(ctx, m)); }
 		catch (e) { // a broken manifest fails closed: built-in roles only, and the strictest mode that still works
 			warn(ctx, `mandate: ${(e as Error).message} — using built-in roles`); manifest = BUILTIN;
 		}
-		if (!ACTIVE) { if (on) apply(ctx, roleName, false); return; }
-		apply(ctx, process.env.LETS_CODE_ROLE || process.env.LETS_CODE_MODE || manifest.default || "auto");
+		if (!ACTIVE) { if (on) apply(ctx, roleName); return; }
+		apply(ctx, restored ? roleName : process.env.LETS_CODE_ROLE || process.env.LETS_CODE_MODE || manifest.default || "auto");
 	}
 	// to a mode; "" (mandate off only) is back to the unrestricted, dormant state
 	function goTo(ctx: ExtensionContext | undefined, name: string) {
@@ -7930,7 +7995,22 @@ export default function (pi: ExtensionAPI) {
 		return { block: true, reason: short(`mandate(${roleName}): the user did not approve: ${what}`) };
 	}
 
-	pi.on("session_start", async (_e, ctx) => { cwd = ctx.cwd; allowedForSession = new Set(); askedPlan = ""; seeModel(ctx); reload(ctx); });
+	pi.on("session_start", async (e: any, ctx) => {
+		cwd = ctx.cwd; askedPlan = ""; seeModel(ctx);
+		// a session without a file (--no-session) is kept by its id: one key for
+		// every in-memory session would carry a mode and grants into /new
+		let file = "", id = "";
+		try { file = String(ctx.sessionManager?.getSessionFile?.() ?? ""); id = String(ctx.sessionManager?.getSessionId?.() ?? ""); } catch { /* neither */ }
+		const own = file || (id ? `id:${id}` : "");
+		const copy = subagentDepth === 0 && VIEW_COPY.test(file);
+		if (!copy) kept.home = own;
+		key = copy ? kept.home : own;
+		// a fork starts with the mode of the session it was forked from
+		const k = (key ? kept.byFile.get(key) : undefined) ?? (e?.reason === "fork" ? kept.byFile.get(String(e?.previousSessionFile ?? "")) : undefined);
+		allowedForSession = new Set(k?.allowed);   // a fork's grants are its own from here
+		if (k) ({ on, roleName, before, planFrom } = k);
+		reload(ctx, !!k);
+	});
 	// no project_trust handler: pi (1.0) fires it while it is still deciding, as a vote that must
 	// return {trusted}, not as news of a decision; session_start above reloads with the decided trust
 
@@ -27274,7 +27354,7 @@ case "$(printf '%s' "${SESSION_TAG}" | tr '[:upper:]' '[:lower:]')" in
 esac
 
 # optional features: mandate (modes/roles), subagents, sandbox, REA, metrics
-unset LETS_CODE_MANDATE_ON LETS_CODE_ORCHESTRATOR_ON LETS_CODE_PLAN_ON LETS_CODE_SUBAGENTS_ON LETS_CODE_SANDBOX_ON LETS_CODE_SUBAGENT_DEPTH LETS_CODE_ROLE LETS_CODE_REA_PROVIDER LETS_CODE_REA_MODEL LETS_CODE_REA_AGENT LETS_CODE_METRICS_ON
+unset LETS_CODE_MANDATE_ON LETS_CODE_ORCHESTRATOR_ON LETS_CODE_PLAN_ON LETS_CODE_MODES_OFF LETS_CODE_SUBAGENTS_ON LETS_CODE_SANDBOX_ON LETS_CODE_SUBAGENT_DEPTH LETS_CODE_ROLE LETS_CODE_REA_PROVIDER LETS_CODE_REA_MODEL LETS_CODE_REA_AGENT LETS_CODE_METRICS_ON
 FEAT_DESC=""
 # footer: minimal by default; METRICS=true starts with the full one. The
 # size last picked with /metrics is where the next launch starts, ahead of
@@ -27322,9 +27402,11 @@ case "$(lc "${MANDATE}")" in
         unset LETS_CODE_MODE
         # without the mandate, plan mode alone: dormant until /plan or
         # ctrl+alt+p enters it (--no-mandate: none)
+        pi_write_mandate_extension
         if [ "${NO_MANDATE}" != true ]; then
-            pi_write_mandate_extension
             export LETS_CODE_PLAN_ON=1
+        else
+            export LETS_CODE_MODES_OFF=1   # /plan, /orchestration and /mode say they are off
         fi ;;
 esac
 case "$(lc "${SUBAGENTS}")" in

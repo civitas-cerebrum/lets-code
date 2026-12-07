@@ -34,7 +34,10 @@ let fail = 0, n = 0;
 const t = (name, got, want) => { n++; const ok = JSON.stringify(got) === JSON.stringify(want); if (!ok) { fail = 1; console.log(`FAIL ${name}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); } else console.log(`ok    ${name}`); };
 
 let loads = 0;
-async function load(env, { trusted = true, ui = true, answers = [], entries = [], branch, editor, tools } = {}) {
+// each load is a fresh pi process, unless again: the module loaded again in
+// the same process (a session switch or /reload), whose state is on globalThis
+async function load(env, { trusted = true, ui = true, answers = [], entries = [], branch, editor, tools, again = false, file, id } = {}) {
+	if (!again) delete globalThis[Symbol.for("lets-code.mandate")];
 	for (const k of ["LETS_CODE_MODE", "LETS_CODE_ROLE", "LETS_CODE_SUBAGENT_DEPTH"]) delete process.env[k];
 	Object.assign(process.env, env);
 	const f = join(agentDir, "extensions", `mandate-${loads++}.ts`); writeFileSync(f, src);
@@ -50,9 +53,9 @@ async function load(env, { trusted = true, ui = true, answers = [], entries = []
 		appendEntry: (type, data) => appended.push([type, data]),
 	};
 	mod.default(pi);
-	const ctx = (cwd) => ({ cwd, hasUI: ui, isProjectTrusted: trusted, ui: { notify: (m) => notices.push(m), setStatus() {}, select: async (title, opts) => { selects.push(title); options.push(opts); const a = answers.shift(); return typeof a === "function" ? a(opts) : a ?? "Deny"; }, editor: async (title, pre) => editor?.(title, pre), input: async () => undefined }, sessionManager: { getEntries: () => entries, ...(branch ? { getBranch: () => branch } : {}) } });
+	const ctx = (cwd) => ({ cwd, hasUI: ui, isProjectTrusted: trusted, ui: { notify: (m) => notices.push(m), setStatus() {}, select: async (title, opts) => { selects.push(title); options.push(opts); const a = answers.shift(); return typeof a === "function" ? a(opts) : a ?? "Deny"; }, editor: async (title, pre) => editor?.(title, pre), input: async () => undefined }, sessionManager: { getEntries: () => entries, ...(branch ? { getBranch: () => branch } : {}), ...(file !== undefined ? { getSessionFile: () => file } : {}), ...(id !== undefined ? { getSessionId: () => id } : {}) } });
 	return { mod, handlers, commands, shortcuts, emitted, notices, selects, appended, toolDefs, options, ctx, tools: () => active, addTool: (n) => { active.push(n); },
-		start: async (cwd) => handlers.session_start?.({ type: "session_start" }, ctx(cwd)),
+		start: async (cwd, ev = {}) => handlers.session_start?.({ type: "session_start", ...ev }, ctx(cwd)),
 		call: async (cwd, toolName, input) => handlers.tool_call({ type: "tool_call", toolCallId: "x", toolName, input }, ctx(cwd)) };
 }
 const repo = () => { const d = mkdtempSync(join(work, "proj-")); mkdirSync(join(d, ".git")); mkdirSync(join(d, "src")); writeFileSync(join(d, "src", "a.txt"), "a"); return realpathSync(d); };
@@ -63,6 +66,23 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 
 // --- inert unless switched on
 { delete process.env.LETS_CODE_MANDATE_ON; const h = await load({}); t("inert: no handlers", Object.keys(h.handlers).length, 0); process.env.LETS_CODE_MANDATE_ON = "1"; }
+// --no-mandate: /plan, /orchestration and /mode answer that modes are off (an
+// unknown command would reach the model as text), and the model is told it
+// cannot switch; no rails, no mode tool
+{
+	delete process.env.LETS_CODE_MANDATE_ON; delete process.env.LETS_CODE_PLAN_ON; delete process.env.LETS_CODE_ORCHESTRATOR_ON;
+	const h = await load({ LETS_CODE_MODES_OFF: "1" });
+	t("modes off: the three commands answer", Object.keys(h.commands).sort(), ["mode", "orchestration", "plan"]);
+	t("modes off: no mode tool, no shortcuts", [Object.keys(h.toolDefs).length, Object.keys(h.shortcuts).length], [0, 0]);
+	t("modes off: no tool_call rails", typeof h.handlers.tool_call, "undefined");
+	await h.commands.orchestration.handler("", h.ctx(repo())); await h.commands.plan.handler("", h.ctx(repo()));
+	t("modes off: /orchestration and /plan say why and how", h.notices.length === 2 && h.notices.every((m) => /--no-mandate/.test(m) && /without --no-mandate/.test(m)), true);
+	const sections = {}; await h.handlers.before_agent_start({ prompt: "turn on orchestration", systemPromptOptions: { sections } }, h.ctx(repo()));
+	t("modes off: the model is told it cannot switch", /cannot switch mode/.test(sections.lets_code_modes_off ?? "") && /never say a mode is on/.test(sections.lets_code_modes_off), true);
+	const sub = await load({ LETS_CODE_MODES_OFF: "1", LETS_CODE_SUBAGENT_DEPTH: "1" });
+	t("modes off: a subagent registers nothing", [Object.keys(sub.commands).length, Object.keys(sub.handlers).length], [0, 0]);
+	delete process.env.LETS_CODE_MODES_OFF; delete process.env.LETS_CODE_SUBAGENT_DEPTH; process.env.LETS_CODE_MANDATE_ON = "1";
+}
 
 // --- pure helpers
 {
@@ -888,6 +908,75 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 		if (real.value !== "win32") t("posix unchanged: /c/x is a plain path", canonical("/c/proj/x", "/"), "/c/proj/x");   // (on Windows the file system is not posix's: / is C:\)
 		t("posix unchanged: a backslash is no separator", redirectTargets("node a.js > C:\\x\\y.txt"), ["C:\\x\\y.txt"]);
 	} finally { Object.defineProperty(process, "platform", real); }
+}
+// --- #132: the mode is the session's. pi loads the module again on every
+// session switch (the subagent view, /resume, /fork) and on /reload; the mode,
+// where it came from, the tools it leaves and the session's grants come back
+{
+	delete process.env.LETS_CODE_MANDATE_ON; process.env.LETS_CODE_PLAN_ON = "1"; process.env.LETS_CODE_ORCHESTRATOR_ON = "1";
+	const d = repo(), sess = join(work, "sessions"), F = join(sess, "main.jsonl"), G = join(sess, "other.jsonl");
+	const copy = join(agentDir, "lets-code-runs", "s1", "r1.view.jsonl");
+	const tools = ["read", "bash", "edit", "write", "grep", "find", "ls", "subagent", "mode"];
+	const modes = (h) => h.emitted.filter(([c]) => c === "lets-code:mode").map(([, x]) => x);
+	const now = async (h) => text(await h.toolDefs.mode.execute("m", { to: "orchestration" }, undefined, undefined, h.ctx(d)));
+	const text = (r) => r?.content?.[0]?.text ?? "";
+	const open = async (file, reason, o = {}) => { const h = await load({}, { tools, again: true, file, ...o }); await h.start(d, { reason, ...(o.prev ? { previousSessionFile: o.prev } : {}) }); return h; };
+	const main = await load({}, { tools, file: F }); await main.start(d, { reason: "startup" });
+	await main.commands.orchestration.handler("", main.ctx(d));
+	// happy: into a subagent's session (the view's copy) and back: still orchestration
+	const v = await open(copy, "resume");
+	t("#132 the view's copy: the main session's mode", [blocked(await v.call(d, "write", { path: join(d, "src/b.txt") })), v.tools().includes("write")], [true, false]);
+	const back = await open(F, "resume");
+	t("#132 back in the main session: still orchestration (was yolo)", /already/.test(await now(back)) && /orchestration/.test(await now(back)), true);
+	t("#132 back: writes refused, edit and write off again, the mode tool kept", [blocked(await back.call(d, "write", { path: join(d, "src/b.txt") })), back.tools().includes("write"), back.tools().includes("mode")], [true, false, true]);
+	t("#132 back: the mode announced (sandbox, Claude Code hooks)", modes(back).at(-1)?.role, "orchestration");
+	// negative: a fresh process (a new launch) starts at the launch's mode, as before
+	const fresh = await load({}, { tools, file: F }); await fresh.start(d, { reason: "startup" });
+	t("#132 a new launch: the launch's mode (unrestricted)", [await fresh.call(d, "write", { path: join(d, "src/b.txt") }), fresh.tools().includes("write")], [undefined, true]);
+	// happy: /reload in plan entered from orchestration: plan, and /plan goes back to orchestration
+	const p1 = await load({}, { tools, file: F }); await p1.start(d, { reason: "startup" });
+	await p1.commands.orchestration.handler("", p1.ctx(d)); await p1.commands.plan.handler("", p1.ctx(d));
+	const p2 = await open(F, "reload");
+	t("#132 /reload in plan: plan (was yolo)", [modes(p2).at(-1)?.role, p2.tools().includes("write"), p2.tools().includes("mode")], ["plan", false, true]);
+	await p2.commands.plan.handler("", p2.ctx(d));
+	t("#132 /reload: leaving plan goes back where it was entered from (orchestration)", modes(p2).at(-1)?.role, "orchestration");
+	// /resume of another session: that session's (the default, never set); back: this one's
+	const other = await open(G, "resume");
+	t("#132 /resume another session: its own mode (unrestricted)", await other.call(d, "write", { path: join(d, "src/b.txt") }), undefined);
+	const again = await open(F, "resume");
+	t("#132 /resume back: orchestration again", modes(again).at(-1)?.role, "orchestration");
+	// /fork takes the mode of the session it was forked from; /new starts at the launch's
+	const fk = await open(join(sess, "fork.jsonl"), "fork", { prev: F });
+	t("#132 /fork: the mode of the session forked from", modes(fk).at(-1)?.role, "orchestration");
+	const nw = await open(join(sess, "new.jsonl"), "new", { prev: F });
+	t("#132 /new: the launch's mode", [await nw.call(d, "write", { path: join(d, "src/b.txt") }), nw.tools().includes("write")], [undefined, true]);
+	// --no-session: no file; a session is kept by its id, so /new does not take the last one's mode
+	const ns = await load({}, { tools, file: undefined, id: "mem-1" }); await ns.start(d, { reason: "startup" });
+	await ns.commands.plan.handler("", ns.ctx(d));
+	const nsNew = await load({}, { tools, again: true, id: "mem-2" }); await nsNew.start(d, { reason: "new" });
+	t("#132 --no-session, /new: the launch's mode, not the last session's plan", [modes(nsNew).at(-1)?.role, nsNew.tools().includes("write")], [undefined, true]);
+	const nsBack = await load({}, { tools, again: true, id: "mem-1" }); await nsBack.start(d, { reason: "reload" });
+	t("#132 --no-session, /reload: its own plan again (kept by id)", modes(nsBack).at(-1)?.role, "plan");
+	const nsNone = await load({}, { tools, again: true }); await nsNone.start(d, { reason: "new" });
+	t("#132 no file and no id: nothing taken up", nsNone.tools().includes("write"), true);
+	delete process.env.LETS_CODE_PLAN_ON; delete process.env.LETS_CODE_ORCHESTRATOR_ON; process.env.LETS_CODE_MANDATE_ON = "1";
+	// --no-session grants: not carried into /new
+	const g1 = await load({ LETS_CODE_MODE: "ask" }, { tools, id: "mem-3", answers: ["Allow for this session"] }); await g1.start(d, { reason: "startup" });
+	await g1.call(d, "bash", { command: "sudo ls" });
+	const g2 = await load({ LETS_CODE_MODE: "ask" }, { tools, again: true, id: "mem-4" }); await g2.start(d, { reason: "new" });
+	t("#132 --no-session, /new: the last session's grants do not carry over", blocked(await g2.call(d, "bash", { command: "sudo id" })), true);
+	// mandate on: a mode picked in the session wins over the launch's (LETS_CODE_MODE) after a switch
+	const m1 = await load({ LETS_CODE_MODE: "ask" }, { tools, file: F }); await m1.start(d, { reason: "startup" });
+	await m1.commands.mode.handler("plan", m1.ctx(d));
+	const m2 = await load({ LETS_CODE_MODE: "ask" }, { tools, again: true, file: F, answers: ["Allow for this session"] }); await m2.start(d, { reason: "resume" });
+	t("#132 mandate on: plan kept over the launch's ask", [modes(m2).at(-1)?.role, m2.tools().includes("write")], ["plan", false]);
+	// the session's grants ("Allow for this session") hold after a switch: no second question
+	await m2.commands.mode.handler("ask", m2.ctx(d));
+	t("#132 ask: allowed for the session", await m2.call(d, "bash", { command: "sudo ls" }), undefined);
+	const m3 = await load({ LETS_CODE_MODE: "ask" }, { tools, again: true, file: F }); await m3.start(d, { reason: "resume" });
+	t("#132 ask: the grant holds after a switch (no answers left: a question would deny)", [await m3.call(d, "bash", { command: "sudo id" }), m3.selects.length], [undefined, 0]);
+	const m4 = await load({ LETS_CODE_MODE: "ask" }, { tools, again: true, file: G }); await m4.start(d, { reason: "resume" });
+	t("#132 ask: another session has no grant of this one's", blocked(await m4.call(d, "bash", { command: "sudo id" })), true);
 }
 t("deny log written", readFileSync(process.env.LETS_CODE_MANDATE_LOG, "utf8").split("\n").filter((l) => l.includes('"deny"')).length > 5, true);
 

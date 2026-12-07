@@ -6,6 +6,7 @@
 lets-code                         # interactive session
 lets-code -p "fix the failing test"   # one-shot; unknown args go to pi
 lets-code --model other-id        # pin something for one launch
+lets-code -c                      # resume the last session here (-r: pick one; see memory-and-sessions.md)
 lets-code --openrouter            # a saved preset (see models.md)
 lets-code --claude                # Claude through Claude Code (see models.md)
 lets-code update                  # latest release from npm (--snapshot: latest main); or: npx @civitas-cerebrum/lets-code@latest update
@@ -21,7 +22,7 @@ lets-code --no-disposable-thinking  # send every turn's thinking back to the mod
 | `--<preset>` / `--preset <name>` | Launch against a saved preset |
 | `--claude` | Claude through Claude Code instead of a server (Haiku; `--model claude-sonnet`, `claude-opus`, `claude-fable`) |
 | `--url <base>` | Endpoint for this launch (scheme and `/v1` optional) |
-| `--model <id>` | Model for this launch (default: discovered) |
+| `--model <id>` | Model for this launch (default: discovered); with `-c` / `-r` it wins over the resumed session's own model |
 | `--context <tok>` | Context window (default: discovered, else 128000) |
 | `--output-cap <tok>` | Max output tokens (default 32768) |
 | `--api <dialect>` | `openai-completions` (default), `openai-responses`, `anthropic-messages`, `google-generative-ai` |
@@ -37,6 +38,7 @@ lets-code --no-disposable-thinking  # send every turn's thinking back to the mod
 | `--metrics-log <file>` | Append the footer's numbers to `<file>` as JSON lines, also without a UI (see [Metrics log](#metrics-log)) |
 | `--mandate [<mode>]` / `--no-mandate` | Modes on, optionally starting in `plan`, `auto`, `ask`, `orchestration`, `yolo` or a role of yours (`--no-mandate` also turns off `/plan` and the orchestration mode a factory run switches to; `/plan`, `/orchestration` and `/mode` then say they are off) |
 | `--orchestration` | Start in orchestration mode (`--mandate orchestration`): the session plans and hands the work to experts, has every delivery reviewed, and changes no file itself (`--orchestrator`, the old name, still works) |
+| `-c` / `--continue`, `-r` / `--resume`, `--session <file>`, `--session-id <id>` | pi's: resume a session. It comes back in its own mode, model and thinking level; `--model`, `--thinking-level` and a mode named with `--mandate <mode>` or `--orchestration` on the same command line win, the config's do not (see [Resuming a session](memory-and-sessions.md#resuming-a-session)) |
 | `--subagents` / `--no-subagents` | The `subagent` tool (on by default) |
 | `--subagent-timeout <s>` | Seconds each subagent or expert task may run (default 5400; `0` = no limit) |
 | `--experts` / `--no-experts` | The `expert` tool (on by default, needs subagents; see [Experts](experts.md#experts)) |

@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- a session resumed at launch (`lets-code -c`, `-r`, `--session`,
+  `--session-id`) comes back in its own mode, model and thinking level,
+  not the launch's: the mode is now written in the session file when it
+  changes, and the model and level are read from the session's own
+  entries. A flag on the command line wins (`--model`, `--thinking-level`
+  or pi's `--thinking`, `--mandate <mode>`, `--orchestration`); the config
+  and `LETS_CODE_*` settings do not. A model that is no longer there is
+  not forced: the launch's is used, with a note. Without a UI (`-p`), a
+  session left in orchestration starts in the launch's mode unless
+  `--orchestration` is given. `--thinking-level` with `-c` now applies (it
+  was left to the session's). Resuming is documented in
+  docs/memory-and-sessions.md
 - the context window is discovered from llama.cpp's `llama-server` too
   (#137): its `/v1/models` gives the window as `meta.n_ctx` (the per-slot
   window it allocated, never `meta.n_ctx_train`), so a launch tracks the

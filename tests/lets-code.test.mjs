@@ -154,7 +154,7 @@ const ok = (name) => `export default function (pi) { globalThis.__loaded.push(${
 		const f = fake(main); await m.restoreSelection(f.pi, { reason }, f.ctx);
 		t(`#132 ${reason}: the session's model, then its level (after the model's)`, [f.st.calls, f.st.model.id, f.st.level], [["model picked", "thinking high"], "picked", "high"]);
 	}
-	for (const reason of ["startup", "new", "reload", undefined]) {
+	for (const reason of ["new", "reload", undefined]) {
 		const f = fake(main); await m.restoreSelection(f.pi, { reason }, f.ctx);
 		t(`#132 ${reason ?? "no reason"}: left to pi (the launch's, or the session as it is)`, f.st.calls, []);
 	}
@@ -165,6 +165,61 @@ const ok = (name) => `export default function (pi) { globalThis.__loaded.push(${
 	for (const f of [join(work, "agent", "lets-code-runs", "s1", "r1.view.jsonl"), join(work, "agent", "lets-code-runs", "s1", "r1.pi.jsonl")]) {
 		const v = fake(f); await m.restoreSelection(v.pi, { reason: "resume" }, v.ctx);
 		t(`#132 a subagent's session (${f.split(/[\\/]/).pop()}): the view's to set, not touched here`, v.st.calls, []);
+	}
+	// startup: a session resumed at launch (-c, -r, --session). The launcher
+	// starts pi without --model there (LETS_CODE_LAUNCH_MODEL names the launch's):
+	// pi opens the session with its own model and level
+	{
+		const notes = [];
+		const ui = (f) => { f.ctx.hasUI = true; f.ctx.ui = { notify: (msg, kind) => notes.push([msg, kind]) }; return f; };
+		const opened = (b, model, level) => { const f = ui(fake(main, b)); f.st.model = model; f.st.level = level; return f; };
+		process.env.LETS_CODE_LAUNCH_MODEL = "lets-code/launch";
+		const nat = opened(branch, models["lets-code/picked"], "high"); await m.restoreSelection(nat.pi, { reason: "startup" }, nat.ctx);
+		t("resume at launch: pi opened it with its own model and level: nothing set, nothing written twice", [nat.st.calls, nat.st.model.id, nat.st.level], [[], "picked", "high"]);
+		t("resume at launch: the session's own model is said (the banner named the launch's)", [/this session's own model: lets-code\/picked \(not the launch's launch\)/.test(notes.at(-1)?.[0] ?? ""), notes.at(-1)?.[1]], [true, "info"]);
+		models["lets-code/picked"].contextWindow = 1000000;
+		const win = opened(branch, models["lets-code/picked"], "high"); await m.restoreSelection(win.pi, { reason: "startup" }, win.ctx);
+		t("resume at launch: with its context window", /lets-code\/picked, 1\.0M context/.test(notes.at(-1)?.[0] ?? ""), true);
+		delete models["lets-code/picked"].contextWindow;
+		const n0 = notes.length;
+		const same = opened(branch.slice(0, 3), models["lets-code/launch"], "medium"); await m.restoreSelection(same.pi, { reason: "startup" }, same.ctx);
+		t("resume at launch: the session's model is the launch's: nothing set, nothing said", [same.st.calls, notes.length], [[], n0]);
+		const pick = { provider: "Anthropic", id: "pis-pick" };
+		const gone = opened([{ type: "message" }, { type: "model_change", provider: "lets-code", modelId: "removed" }, { type: "thinking_level_change", thinkingLevel: "high" }], pick, "medium");
+		await m.restoreSelection(gone.pi, { reason: "startup" }, gone.ctx);
+		t("resume at launch: a model no longer there (pi fell back): the launch's, the level, a warning", [gone.st.calls, gone.st.model.id, notes.some(([x, k]) => k === "warning" && /lets-code\/removed is not available now \(not served, or no key for it\); going on with lets-code\/launch/.test(x))], [["model launch", "thinking high"], "launch", true]);
+		const nu = opened([{ type: "model_change", provider: "Anthropic", modelId: "pis-pick" }], pick, "medium"); await m.restoreSelection(nu.pi, { reason: "startup" }, nu.ctx);
+		t("resume at launch: --session naming a new file: the launch's model, as always", [nu.st.calls, nu.st.model.id], [["model launch"], "launch"]);
+		const nu2 = opened([], models["lets-code/launch"], "medium"); await m.restoreSelection(nu2.pi, { reason: "startup" }, nu2.ctx);
+		t("resume at launch: a new session on the launch's model: untouched", nu2.st.calls, []);
+		process.env.LETS_CODE_PIN_THINKING = "low";
+		const pt = opened(branch, models["lets-code/picked"], "high"); await m.restoreSelection(pt.pi, { reason: "startup" }, pt.ctx);
+		t("resume at launch: --thinking-level on the command line wins", [pt.st.calls, pt.st.model.id, pt.st.level], [["thinking low"], "picked", "low"]);
+		delete process.env.LETS_CODE_PIN_THINKING; delete process.env.LETS_CODE_LAUNCH_MODEL;
+		// --model on the command line: pi gets it (no LETS_CODE_LAUNCH_MODEL)
+		process.env.LETS_CODE_PIN_MODEL = "1";
+		const pm = fake(main); await m.restoreSelection(pm.pi, { reason: "startup" }, pm.ctx);
+		t("resume at launch: --model on the command line wins (written as the session's model); the session's level", [pm.st.calls, pm.st.model.id], [["model launch", "thinking high"], "launch"]);
+		const ps = fake(main, [...branch.slice(0, 3)]); await m.restoreSelection(ps.pi, { reason: "startup" }, ps.ctx);
+		t("resume at launch: --model, the session's already: nothing written", ps.st.calls, ["thinking medium"]);
+		const pr = fake(main); await m.restoreSelection(pr.pi, { reason: "resume" }, pr.ctx);
+		t("resume at launch: the pin is the launch's: /resume later takes the session's", pr.st.model.id, "picked");
+		delete process.env.LETS_CODE_PIN_MODEL;
+		// pi started with the launch's --model on a resumed session another way (--fork): set as on /resume
+		const f = fake(main); await m.restoreSelection(f.pi, { reason: "startup" }, f.ctx);
+		t("resume at launch, the launch's --model given to pi: the session's model, then its level", [f.st.calls, f.st.model.id, f.st.level], [["model picked", "thinking high"], "picked", "high"]);
+		const nokey = ui(fake(main)); nokey.pi.setModel = async () => false;
+		await m.restoreSelection(nokey.pi, { reason: "startup" }, nokey.ctx);
+		t("resume at launch, the launch's --model given to pi: a model with no key now: the launch's, a note", [nokey.st.model.id, /not usable now \(no key for it\)/.test(notes.at(-1)?.[0] ?? "")], ["launch", true]);
+		process.env.LETS_CODE_SUBAGENT_DEPTH = "1"; process.env.LETS_CODE_LAUNCH_MODEL = "lets-code/launch";
+		const sub = fake(main); await m.restoreSelection(sub.pi, { reason: "startup" }, sub.ctx);
+		t("resume at launch: a subagent's launch: left to its own flags", sub.st.calls, []);
+		delete process.env.LETS_CODE_SUBAGENT_DEPTH;
+		for (const file of [join(work, "agent", "lets-code-runs", "s1", "r1.view.jsonl"), join(work, "agent", "lets-code-runs", "s1", "r1.pi.jsonl")]) {
+			const v = fake(file); await m.restoreSelection(v.pi, { reason: "startup" }, v.ctx);
+			t(`resume at launch: a subagent's session (${file.split(/[\\/]/).pop()}): not touched`, v.st.calls, []);
+		}
+		delete process.env.LETS_CODE_LAUNCH_MODEL;
 	}
 	// after the modules' own session_start: the subagent view knows the main session is open
 	const order = [];

@@ -111,6 +111,7 @@ Design notes and the reasoning behind each decision are in [DESIGN.md](DESIGN.md
 | `lets-code --claude` | Claude through Claude Code (`--model claude-sonnet`, `claude-opus`, `claude-fable`) |
 | `lets-code --<preset>` | A saved backend, for example `lets-code --openrouter` |
 | `lets-code --mandate plan`, `--orchestration` | Start with the modes on, in a mode |
+| `lets-code -c`, `-r` | Resume the last session, or pick one: it comes back in its own mode, model and thinking level (a flag on the command line wins); `/resume` in a session. See [resuming a session](docs/memory-and-sessions.md#resuming-a-session) |
 | `lets-code about`, `about --new` | What lets-code is and what a launch turns on; what the last update brought |
 | `lets-code sessions`, `message <to> -- <text>` | List the live sessions on this machine and send one a message from a shell |
 | `lets-code video analyse <video>`, `video scan <video>` | Video analysis and screen-recording checks from a shell or CI |
@@ -199,7 +200,7 @@ Each update is recorded with what it changed: `lets-code about --new`, or `/abou
 | [Modes and mandates](docs/modes.md) | The modes, roles and manifests |
 | [Subagents](docs/subagents.md) | Agent files, parallel work and chains, subagent sessions |
 | [Experts](docs/experts.md) | Every expert, the software factory, your own experts, Termux, REA |
-| [Memory and sessions](docs/memory-and-sessions.md) | Core memory, messages between sessions, Claude Code sessions |
+| [Memory and sessions](docs/memory-and-sessions.md) | Core memory, resuming a session, messages between sessions, Claude Code sessions |
 | [Claude Code](docs/claude-code.md) | The adapter, hooks, workflows, MCP, the comparison |
 | [About and what's new](docs/about.md) · [Updating](docs/updating.md) | How it introduces itself; how an update works |
 | [Troubleshooting](docs/troubleshooting.md) · [Under the hood](docs/under-the-hood.md) | Symptoms and fixes; what a launch writes, the tests, releases |

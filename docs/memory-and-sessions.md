@@ -83,6 +83,48 @@ corrupt line is skipped and reported, never fatal. A subagent reads the
 memory and may add to it; the pointers to sessions and runs come from the
 main session only.
 
+## Resuming a session
+
+pi keeps every session in a file, and lets-code passes pi's resume flags
+through:
+
+```bash
+lets-code -c                       # --continue: the last session in this folder
+lets-code -r                       # --resume: pick one from a list
+lets-code --session <file>         # that session file
+lets-code --session-id <id>        # that session (a pi session id)
+```
+
+Inside a session, `/resume` switches to another one.
+
+What comes back: the conversation, and the session's last mode (plan,
+orchestration or a role of yours, and the mode it goes back to when you
+leave it), its last model and its last thinking level. A flag on this
+launch's command line wins over the session's: `--model`,
+`--thinking-level` (or pi's `--thinking`), and a mode named with
+`--mandate <mode>` or `--orchestration`. The config file, presets and
+`LETS_CODE_*` settings are defaults: they do not. `--mandate` with no mode
+turns the modes on and keeps the session's. `/resume` brings the same
+back; the command line's flags count only for the session opened at
+launch.
+
+A model that is no longer there (another server, a removed model, no key
+for it) is not forced: the session goes on with the launch's model and
+says so. A mode this launch does not have (orchestration with the experts
+off, a role of yours from another project) is not forced either: the
+session starts in the launch's mode, with a note. With `--no-mandate`
+there is no mode at all, whatever the session had. Without a UI (`-p`,
+`--mode json`), a session left in orchestration starts in the launch's
+mode: orchestration there would push on to a factory run no one asked for.
+`--orchestration` on the command line still starts it; plan, which only
+reads, comes back as usual. The launch line names the launch's model; a
+resumed session on another model says so when it opens.
+
+What does not come back: "Allow for this session" answers (they end with
+the process), and subagents that were running (their reports stay in the
+conversation, and `/factory` resumes a factory run). A new session starts
+as always, in the launch's mode and model.
+
 ## Sessions and messages
 
 Two sessions working in one repository, or an orchestrator and its

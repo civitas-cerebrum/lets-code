@@ -173,24 +173,32 @@ as on the main session's (<kbd>Ctrl</kbd>+<kbd>T</kbd> thinking blocks,
   appears here with the agent's name in front.
 - When a turn you started in a child ends, its reply is added to the main
   session as a short message (`scout (a subagent the user went on with in
-  its own session) replied: …`, as soon as you are back there), so the
-  model there knows; it does not start a turn.
+  its own session) replied: …`), so the model there knows; it does not
+  start a turn.
 
-### Switching never stops anything
+### Watching a subagent never pauses the main session
 
-While the main session works (the
-model streaming, a tool or a `subagent` call running, messages queued), a
-switch would make pi stop its turn, so the subagent's session is shown in
-place instead: its messages, drawn as pi draws them, where the main chat
-is, while the main session's turn goes on unseen and lands in its own
-session; back, its chat is as the turn left it. Shown that way, typing,
+pi runs one session at a time: a real switch would stop the main session's
+turn while it works, and while it rests nothing could start its next one.
+So a subagent's session is shown in place: its messages, drawn as pi draws
+them, where the main chat is, while the main session stays loaded behind
+it. Its turn goes on unseen and lands in its own session, and a report
+that arrives while you watch (a background run finishing, a run near its
+limit, a message to the session) starts its next turn there and then: the
+orchestrator reads it and goes on, and you need not go back first. The
+status line says `main session working` while it does; back, its chat is
+as the turns left it. Shown that way, typing,
 <kbd>Esc</kbd>, `!`, <kbd>Shift</kbd>+<kbd>Tab</kbd>, <kbd>Ctrl</kbd>+<kbd>P</kbd>,
 `/thinking <level>` and `/compact` act on the child, and <kbd>Esc</kbd> never
 reaches the main session; the commands that read or change the open
 session itself (`/model`, `/copy`, `/export`, `/tree`, `/fork`, ...) wait,
 with a note, until the main session's turn has ended, then run in the
-child's own session. Switching between subagents, or back, never stops a
-child either: each runs in its own process.
+child's own session, which pi opens for them (a real switch). Should a
+report that starts a turn arrive while that session is open, the TUI goes
+back to the main session, the subagent still on screen in place, and the
+report starts its turn (once pi's input has the keys: a picker or dialog
+open there keeps them until it closes). Switching between subagents, or
+back, never stops a child either: each runs in its own process.
 
 Children go when the main session ends (quit, `/new`, `/resume` of another
 session), when their run is pruned, or after resting as above.
@@ -202,16 +210,16 @@ message, with the same components, plus a line with the child's clock and
 tokens; each message the child completes (its replies, tool results, your
 prompts and steers) is then added to the chat in place, as pi adds one.
 The session is never reloaded while you are in it, so nothing jumps or
-scrolls back. Switching into or out of a child's session is a session
-switch like `/resume`: pi redraws the screen then, and shows its own
-footer for a moment while it loads the session.
+scrolls back. Opening or leaving a child's session redraws the chat area
+in place; only the real switch above is a session switch like `/resume`:
+pi redraws the screen then, and shows its own footer for a moment while
+it loads the session.
 
 A call that is still waiting (with `wait:`, or in a session without the
-TUI) does not stop its children when you switch away from the main
+TUI) does not stop its children when a real switch leaves the main
 session: it goes on in the background (the tool call shows `Still running
 in the background ...` and the turn ends), and once the runs are done their
-report is sent to the main session as a message that continues it, as soon
-as you are back there. A plain stop (<kbd>Esc</kbd>) during that wait still
+report is sent to the main session as a message that continues it. A plain stop (<kbd>Esc</kbd>) during that wait still
 stops them; once a call is in the background, <kbd>Esc</kbd> stops the
 main session's turn only (`/subagents stop` stops a run).
 

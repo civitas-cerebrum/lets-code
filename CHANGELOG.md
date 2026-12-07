@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- watching a subagent's session no longer pauses the main session (#133):
+  the run is shown in place whether the main session works or rests, so a
+  report that arrives meanwhile (a background run done, a run near its
+  limit, a message) starts the orchestrator's turn at once, and the status
+  says `main session working`; after a command that needs the run's own
+  session opened (`/copy`, `/export`, `/model`, ...), such a report takes
+  the TUI back to the main session, the run still shown in place
+
 ## 0.1.1
 
 - compaction of the self-hosted model starts at 80 % of its context window

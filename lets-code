@@ -4459,7 +4459,14 @@ export function attach(pi: ExtensionAPI, o: { pid?: number; ppid?: number; depth
 		ctxRef.ui?.notify?.(`message from ${cleanMeta(m?.from?.name) || "another session"}: ${first.slice(0, 120)}${triggered ? " (shown when this turn ends)" : ""}`, "info");
 	};
 	const tick = () => {
-		if (!st.entry || st.held) return;
+		if (!st.entry) return;
+		// held: the main session's TUI shows a switched copy of a child's
+		// session, so the main session is not loaded to take the message; the
+		// subagents module takes the TUI back to it (#133), and the next poll delivers
+		if (st.held) {
+			try { if (readdirSync(inboxDir(pid)).some((n) => MSG.test(n))) (globalThis as any)[Symbol.for("lets-code.subagent-runs")]?.wake?.(); } catch { /* no inbox */ }
+			return;
+		}
 		let b = busy;
 		try { if (typeof ctxRef?.isIdle === "function") b = !ctxRef.isIdle(); } catch { /* a stale ctx: the events' flag */ }
 		try {
@@ -9314,9 +9321,12 @@ export function orchestration(agents: AgentDef[]): string {
 // transcript, outside pi's session store, so it is not in /resume's list.
 // /subagents (or LETS_CODE_SUBAGENT_KEY, default alt+s; "none" turns the key
 // off) opens a picker in place of the editor: the main session, then the
-// runs, running first. Enter switches the TUI into that run's session with
-// pi's own switchSession, the way /resume does: pi draws it as it draws any
-// session. The status says whose session it is; alt+s or /subagents back
+// runs, running first. Enter shows that run's session in place (below):
+// the main session stays loaded behind it, so its reports start its turns
+// while you watch (#133). Where pi's layout is not the expected one, and for
+// the commands that read or change the open session, the TUI switches into
+// the run's session with pi's own switchSession, the way /resume does: pi
+// draws it as it draws any session. The status says whose session it is; alt+s or /subagents back
 // returns to the main session; /subagents <n | name> switches straight to
 // a run; /subagents toggle shows the runs in the footer (remembered).
 //
@@ -9512,7 +9522,9 @@ interface ViewState {
 	expanded?: boolean;                               // the navigator shows the whole list (from the short list's "more" row)
 	followUpNext?: boolean;               // the follow-up key was pressed: the next prompt is a follow-up
 	typed?: string;                       // in place: a slash text typed for the child, taken by the input hook
-	inplace?: { run: string; chat: any; pending: any; status: any };   // pi's chat, pending and status containers, set aside   // a child shown in place while the main session works
+	inplace?: { run: string; chat: any; pending: any; status: any };   // pi's chat, pending and status containers, set aside   // a child shown in place, the main session loaded behind it
+	reopen?: string;                      // the run to show in place once the main session opens again (back from a switched copy)
+	waking?: boolean;                     // that switch back is on its way
 	mainBusy?: boolean;                   // the main session's turn is running (agent_start .. agent_settled)
 	mainLevel?: string;                   // the main session's thinking level when a child's copy opened; put back on return to it
 	mainHome?: string;                    // that main session's file (another session opened from the copy does not get the level)
@@ -9520,7 +9532,7 @@ interface ViewState {
 	picker: boolean;
 	footer: boolean;
 }
-type Reg = Registry & { status?: (r?: RunRecord) => void; view?: ViewState; pending?: Pending[]; switching?: boolean; pi?: any; ui?: any };
+type Reg = Registry & { status?: (r?: RunRecord) => void; view?: ViewState; pending?: Pending[]; switching?: boolean; pi?: any; ui?: any; wake?: () => void };
 export function viewState(reg = registry()): ViewState {
 	const r = reg as Reg;
 	return (r.view ??= { home: "", homeId: "", current: "", picker: false, footer: readFooterOn() });
@@ -9585,10 +9597,15 @@ export function detachable(signal: AbortSignal | undefined, callId: string, work
 	});
 }
 // reports for the session that is open now: a detached call's continues it
-// (a follow-up when it is busy); a continued child's reply only informs it
+// (a follow-up when it is busy); a continued child's reply only informs it.
+// A switched copy of a child's session is open (#133): pi runs one session
+// at a time and the main one is unloaded, so nothing could act on a report
+// that starts a turn; reg.wake takes the TUI back to it, the run still on
+// screen in place, and session_start sends them then.
 export function flushPending(): void {
 	const reg = registry() as Reg, vs = viewState(reg);
-	if (!reg.pending?.length || !reg.pi || !vs.current || isChildSession(vs.current)) return;
+	if (!reg.pending?.length || !reg.pi || !vs.current) return;
+	if (isChildSession(vs.current)) { if (reg.pending.some((p) => p.home === vs.home && !p.quiet)) reg.wake?.(); return; }   // a quiet one starts no turn: it waits
 	const mine = reg.pending.filter((p) => p.home === vs.current);
 	if (!mine.length) return;
 	reg.pending = reg.pending.filter((p) => p.home !== vs.current);
@@ -9642,6 +9659,7 @@ function setupSessions(pi: ExtensionAPI) {
 			text = markerText(viewed());
 			const waiting = (reg.pending ?? []).filter((p) => p.home === vs.home).length;
 			if (waiting) text += ` · ${waiting} report${waiting === 1 ? "" : "s"} waiting`;
+			if (vs.inplace && vs.mainBusy) text += " · main session working";
 		} else if (!vs.footer) text = hintText(running);
 		if (text === lastStatus) return;
 		lastStatus = text;
@@ -9771,7 +9789,8 @@ function setupSessions(pi: ExtensionAPI) {
 	const onRuns = () => { addDone(); status(); repaint(); if (!inChild()) flushPending(); };
 	// ---- a child in place: switchSession tears the open session down, and pi
 	// aborts its turn first; while the main session works, a switch would stop
-	// it. So then the child is shown in place: the TUI keeps the main session
+	// it, and while it rests nothing could start its next turn (pi runs one
+	// session at a time). So the child is shown in place: the TUI keeps the main session
 	// (its turn goes on, writes its file, updates its chat unseen), and the
 	// chat area shows the child: the transcript (completed messages) drawn
 	// with pi's components where pi's chat container is, the part on its way
@@ -9843,8 +9862,22 @@ function setupSessions(pi: ExtensionAPI) {
 			} catch { /* the user can press it again */ } finally { vs.passOnce = false; }
 		}, 30);
 	};
-	pi.on("agent_start", () => { if (!isChildSession(vs.current)) vs.mainBusy = true; });
-	pi.on("agent_settled", () => { if (!isChildSession(vs.current)) vs.mainBusy = false; });
+	// a report waits for the main session while a switched copy is open (see
+	// flushPending): back to it, the run shown in place there (vs.reopen), so
+	// the report starts its turn. Only from pi's editor (a selector or dialog
+	// open in the copy keeps it; tried again in a second) and only where the
+	// run can be shown in place, else the report waits as before.
+	let wakeTimer: ReturnType<typeof setTimeout> | undefined;
+	reg.wake = () => {
+		if (!isChildSession(vs.current) || vs.waking || !layout() || !view) return;
+		if (!editorFocused()) { if (!wakeTimer) { wakeTimer = setTimeout(() => { wakeTimer = undefined; flushPending(); }, 1000); (wakeTimer as any).unref?.(); } return; }
+		vs.waking = true; vs.reopen = vs.viewing;
+		command("back");
+		setTimeout(() => { if (isChildSession(vs.current)) vs.waking = false; }, 5000).unref?.();   // a switch that never came: the next report tries again
+	};
+	// the main session's turn, also while a child is shown in place (the status says so there)
+	pi.on("agent_start", () => { if (!isChildSession(vs.current)) { vs.mainBusy = true; lastStatus = undefined; status(); } });
+	pi.on("agent_settled", () => { if (!isChildSession(vs.current)) { vs.mainBusy = false; lastStatus = undefined; status(); } });
 	// pi's "hide thinking blocks" setting (ctrl+t), read at most every 200 ms:
 	// pi.getSettings where pi has it (1.0), else its settings.json (0.87)
 	let hideMemo = { at: 0, v: false };
@@ -10036,7 +10069,11 @@ function setupSessions(pi: ExtensionAPI) {
 			clock = setInterval(() => { if (reg.runs.some((x) => x.status === "running") && footerShown()) repaint(); }, 1000);
 			(clock as any).unref?.();
 			addDone();
+			// back in the main session from a switched copy for its report (reg.wake): the run stays on screen, in place
+			const again = !isChildSession(file) && vs.reopen ? reg.runs.find((x) => x.id === vs.reopen) : undefined;
+			if (again) enterInPlace(again);
 		}
+		if (!isChildSession(file)) { vs.reopen = undefined; vs.waking = false; }
 		status();
 		if (!isChildSession(file)) setTimeout(flushPending, 50);
 	});
@@ -10177,14 +10214,24 @@ function setupSessions(pi: ExtensionAPI) {
 	};
 	// the main session's turn is running (or has queued messages): a switchSession now would abort it
 	const mainWorking = (ctx: any) => !isChildSession(vs.current) && (vs.mainBusy || (typeof ctx?.isIdle === "function" && !ctx.isIdle()) || !!ctx?.hasPendingMessages?.());
-	// a child's session is opened as a fresh copy of its file (the child writes the file);
-	// while the main session works it is shown in place instead (see above)
+	// A run's session is shown in place, the main session idle or not (#133):
+	// a switch unloads the main session (pi runs one session at a time), so
+	// a report arriving meanwhile could start no turn there until the user
+	// came back. The real switch into a fresh copy of its file (the child
+	// writes the file) is for the commands that read or change the open
+	// session (refresh, see IN_PLACE_DEFER), and the last resort where pi's
+	// layout is not the expected one.
 	const switchToRun = async (ctx: any, r: RunRecord, refresh = false) => {
 		// an outside run's file is its tool's: never opened as a session here, always shown in place
 		if (r.outside) { if (vs.inplace?.run !== r.id && !enterInPlace(r)) notify("This run can be shown only in place, and pi's layout here is not the expected one.", "warning"); return; }
 		if (vs.inplace && !refresh) { if (r.id !== vs.inplace.run) enterInPlace(r); return; }
+		if (!refresh && isChildSession(vs.current) && layout() && view) {   // from a switched copy: the main session again, this run in place there
+			vs.reopen = r.id;
+			if (!(await switchTo(ctx, vs.home))) vs.reopen = undefined;
+			return;
+		}
+		if (!refresh && !isChildSession(vs.current) && enterInPlace(r)) return;
 		if (!refresh && mainWorking(ctx)) {
-			if (enterInPlace(r)) return;
 			notify("The main session is working, and switching now would stop it: switch again when its turn has ended.", "warning");   // pi's layout not as expected
 			return;
 		}
@@ -10226,7 +10273,7 @@ function setupSessions(pi: ExtensionAPI) {
 			if (a === "back" || a === "main") {
 				if (exitInPlace()) return;
 				if (!inChild()) return say("This is the main session.");
-				await switchTo(ctx, vs.home);
+				if (!(await switchTo(ctx, vs.home))) { vs.reopen = undefined; vs.waking = false; }
 				return;
 			}
 			if (a.startsWith("id:")) {   // the navigator's switch

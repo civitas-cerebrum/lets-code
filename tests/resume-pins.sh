@@ -12,6 +12,7 @@ d="$(mktemp -d "${TMPDIR:-/tmp}/lets-code-pins.XXXXXX")"
 srv=""
 trap '[ -z "${srv}" ] || kill "${srv}" 2>/dev/null; rm -rf "${d}"' EXIT
 fail=0
+pdir() { case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) cygpath -u -- "$1" ;; *) printf '%s\n' "$1" ;; esac; }
 check() { if [ "$2" = "$3" ]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; fail=1; fi; }
 
 cat > "${d}/server.py" <<'PY'
@@ -45,7 +46,7 @@ echo "launch=${LETS_CODE_LAUNCH_MODEL:-} args=$*" > "${PI_RECORD}.args"
 SH
 chmod +x "${d}/bin/pi"
 
-export PATH="${d}/bin:${PATH}" XDG_CONFIG_HOME="${d}/config" PI_CODING_AGENT_DIR="${d}/agent" PI_OFFLINE=1 PI_RECORD="${d}/record"
+export PATH="$(pdir "${d}/bin"):${PATH}" XDG_CONFIG_HOME="${d}/config" PI_CODING_AGENT_DIR="${d}/agent" PI_OFFLINE=1 PI_RECORD="${d}/record"
 unset LETS_CODE_MODEL LETS_CODE_THINKING LETS_CODE_MODE LETS_CODE_MANDATE LETS_CODE_PIN_MODEL LETS_CODE_PIN_THINKING LETS_CODE_PIN_MODE
 mkdir -p "${d}/config/lets-code"
 cat > "${d}/config/lets-code/config" <<EOF

@@ -7858,7 +7858,7 @@ export default function (pi: ExtensionAPI) {
 	// it has the mode of the main session it was opened from.
 	const kept = ((globalThis as any)[Symbol.for("lets-code.mandate")] ??= { byFile: new Map<string, Kept>(), home: "" }) as { byFile: Map<string, Kept>; home: string };
 	let key = "";
-	const keep = () => { kept.byFile.set(key, { on, roleName, before, planFrom, allowed: allowedForSession }); };
+	const keep = () => { if (key) kept.byFile.set(key, { on, roleName, before, planFrom, allowed: allowedForSession }); };   // "": no file, no id: not kept
 
 	const log = (event: string, detail: Record<string, unknown>) => {
 		try { mkdirSync(dirname(LOG), { recursive: true }); appendFileSync(LOG, JSON.stringify({ t: Date.now(), role: roleName, event, ...detail }) + "\n"); } catch { /* never fatal */ }
@@ -7971,12 +7971,16 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("session_start", async (e: any, ctx) => {
 		cwd = ctx.cwd; askedPlan = ""; seeModel(ctx);
-		let file = ""; try { file = String(ctx.sessionManager?.getSessionFile?.() ?? ""); } catch { /* in memory */ }
+		// a session without a file (--no-session) is kept by its id: one key for
+		// every in-memory session would carry a mode and grants into /new
+		let file = "", id = "";
+		try { file = String(ctx.sessionManager?.getSessionFile?.() ?? ""); id = String(ctx.sessionManager?.getSessionId?.() ?? ""); } catch { /* neither */ }
+		const own = file || (id ? `id:${id}` : "");
 		const copy = subagentDepth === 0 && VIEW_COPY.test(file);
-		if (!copy) kept.home = file;
-		key = copy ? kept.home : file;
+		if (!copy) kept.home = own;
+		key = copy ? kept.home : own;
 		// a fork starts with the mode of the session it was forked from
-		const k = kept.byFile.get(key) ?? (e?.reason === "fork" ? kept.byFile.get(String(e?.previousSessionFile ?? "")) : undefined);
+		const k = (key ? kept.byFile.get(key) : undefined) ?? (e?.reason === "fork" ? kept.byFile.get(String(e?.previousSessionFile ?? "")) : undefined);
 		allowedForSession = new Set(k?.allowed);   // a fork's grants are its own from here
 		if (k) ({ on, roleName, before, planFrom } = k);
 		reload(ctx, !!k);

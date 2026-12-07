@@ -36,7 +36,7 @@ const t = (name, got, want) => { n++; const ok = JSON.stringify(got) === JSON.st
 let loads = 0;
 // each load is a fresh pi process, unless again: the module loaded again in
 // the same process (a session switch or /reload), whose state is on globalThis
-async function load(env, { trusted = true, ui = true, answers = [], entries = [], branch, editor, tools, again = false, file } = {}) {
+async function load(env, { trusted = true, ui = true, answers = [], entries = [], branch, editor, tools, again = false, file, id } = {}) {
 	if (!again) delete globalThis[Symbol.for("lets-code.mandate")];
 	for (const k of ["LETS_CODE_MODE", "LETS_CODE_ROLE", "LETS_CODE_SUBAGENT_DEPTH"]) delete process.env[k];
 	Object.assign(process.env, env);
@@ -53,7 +53,7 @@ async function load(env, { trusted = true, ui = true, answers = [], entries = []
 		appendEntry: (type, data) => appended.push([type, data]),
 	};
 	mod.default(pi);
-	const ctx = (cwd) => ({ cwd, hasUI: ui, isProjectTrusted: trusted, ui: { notify: (m) => notices.push(m), setStatus() {}, select: async (title, opts) => { selects.push(title); options.push(opts); const a = answers.shift(); return typeof a === "function" ? a(opts) : a ?? "Deny"; }, editor: async (title, pre) => editor?.(title, pre), input: async () => undefined }, sessionManager: { getEntries: () => entries, ...(branch ? { getBranch: () => branch } : {}), ...(file !== undefined ? { getSessionFile: () => file } : {}) } });
+	const ctx = (cwd) => ({ cwd, hasUI: ui, isProjectTrusted: trusted, ui: { notify: (m) => notices.push(m), setStatus() {}, select: async (title, opts) => { selects.push(title); options.push(opts); const a = answers.shift(); return typeof a === "function" ? a(opts) : a ?? "Deny"; }, editor: async (title, pre) => editor?.(title, pre), input: async () => undefined }, sessionManager: { getEntries: () => entries, ...(branch ? { getBranch: () => branch } : {}), ...(file !== undefined ? { getSessionFile: () => file } : {}), ...(id !== undefined ? { getSessionId: () => id } : {}) } });
 	return { mod, handlers, commands, shortcuts, emitted, notices, selects, appended, toolDefs, options, ctx, tools: () => active, addTool: (n) => { active.push(n); },
 		start: async (cwd, ev = {}) => handlers.session_start?.({ type: "session_start", ...ev }, ctx(cwd)),
 		call: async (cwd, toolName, input) => handlers.tool_call({ type: "tool_call", toolCallId: "x", toolName, input }, ctx(cwd)) };
@@ -933,7 +933,21 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	t("#132 /fork: the mode of the session forked from", modes(fk).at(-1)?.role, "orchestration");
 	const nw = await open(join(sess, "new.jsonl"), "new", { prev: F });
 	t("#132 /new: the launch's mode", [await nw.call(d, "write", { path: join(d, "src/b.txt") }), nw.tools().includes("write")], [undefined, true]);
+	// --no-session: no file; a session is kept by its id, so /new does not take the last one's mode
+	const ns = await load({}, { tools, file: undefined, id: "mem-1" }); await ns.start(d, { reason: "startup" });
+	await ns.commands.plan.handler("", ns.ctx(d));
+	const nsNew = await load({}, { tools, again: true, id: "mem-2" }); await nsNew.start(d, { reason: "new" });
+	t("#132 --no-session, /new: the launch's mode, not the last session's plan", [modes(nsNew).at(-1)?.role, nsNew.tools().includes("write")], [undefined, true]);
+	const nsBack = await load({}, { tools, again: true, id: "mem-1" }); await nsBack.start(d, { reason: "reload" });
+	t("#132 --no-session, /reload: its own plan again (kept by id)", modes(nsBack).at(-1)?.role, "plan");
+	const nsNone = await load({}, { tools, again: true }); await nsNone.start(d, { reason: "new" });
+	t("#132 no file and no id: nothing taken up", nsNone.tools().includes("write"), true);
 	delete process.env.LETS_CODE_PLAN_ON; delete process.env.LETS_CODE_ORCHESTRATOR_ON; process.env.LETS_CODE_MANDATE_ON = "1";
+	// --no-session grants: not carried into /new
+	const g1 = await load({ LETS_CODE_MODE: "ask" }, { tools, id: "mem-3", answers: ["Allow for this session"] }); await g1.start(d, { reason: "startup" });
+	await g1.call(d, "bash", { command: "sudo ls" });
+	const g2 = await load({ LETS_CODE_MODE: "ask" }, { tools, again: true, id: "mem-4" }); await g2.start(d, { reason: "new" });
+	t("#132 --no-session, /new: the last session's grants do not carry over", blocked(await g2.call(d, "bash", { command: "sudo id" })), true);
 	// mandate on: a mode picked in the session wins over the launch's (LETS_CODE_MODE) after a switch
 	const m1 = await load({ LETS_CODE_MODE: "ask" }, { tools, file: F }); await m1.start(d, { reason: "startup" });
 	await m1.commands.mode.handler("plan", m1.ctx(d));

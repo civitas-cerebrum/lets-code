@@ -706,6 +706,30 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	const { mod } = await load({});
 	const big = "Build a JSONPath engine.\n" + Array.from({ length: 9 }, (_, i) => `${i + 1}. rule number ${i + 1}`).join("\n");
 	t("looksLarge: many rules, a long spec, a short fix", [mod.looksLarge(big), mod.looksLarge("x".repeat(1500)), mod.looksLarge("Fix the off-by-one in stats.py: median of an even list."), mod.looksLarge("- a\n- b\n- c")], [true, true, false, false]);
+	// short but large: building an app, game or system, in stages or with several parts named
+	const large = ["build a small browser snake game with a score board, levels and a settings panel, piece by piece",
+		"build a small browser snake game with a score board, levels and a settings panel",
+		"lets design this software, piece by piece, stage by stage, 2 agents per stage",
+		"Create a todo app from scratch.",
+		"Implement a chat server with rooms, private messages, history and a web client.",
+		"Make a racing game in stages: track, physics, AI, rendering and UI."];
+	t("looksLarge: short requests to build something large", large.map((x) => mod.looksLarge(x)), large.map(() => true));
+	const small = ["Fix the typo in README", "fix the typo in README.md", "What does the build script do?", "How would I build a game piece by piece?",
+		"Rename getUser to fetchUser in src/api.ts", "Create a CLI tool that prints hello.", "Write a test for the api client.", "Explain how the app starts.",
+		"Fix the bug in the game loop with the score, the levels and the timer.", "add a settings panel", "make the build faster", "Why does the server crash with large files, many users and slow disks?",
+		"Bump the version to 1.2.0", "write a function that sums a list"];
+	t("looksLarge: questions and one-file fixes stay small", small.map((x) => mod.looksLarge(x)), small.map(() => false));
+	// the tester's set (PR #140): misspellings, "I want/need", polite asks, step by step, parts after a colon, a new game or app of its own
+	const large2 = ["lets design this software, peice by peice, first plan stages, then build each one", "Build a snake game", "I want a chess engine with move generation, search and a UCI interface",
+		"Can you build a discord bot that tracks game stats, posts leaderboards and handles roles?", "Implement a tiny compiler for a toy language: lexer, parser, type checker, codegen",
+		"create a kanban board app like trello, step by step", "I need a personal finance tracker app with budgets, charts and CSV import", "scaffold a new microservice for notifications with email, sms and push channels",
+		"write a pacman clone in python", "build an end-to-end pipeline for ingesting logs into a searchable store", "build me a todo app with auth, sharing, and reminders"];
+	t("looksLarge: more ways to ask for something large", large2.filter((x) => !mod.looksLarge(x)), []);
+	const small2 = ["Make the tool print help text with examples, flags and exit codes", "make the tool output json with name, size and date", "code the API end to end tests", "fix the end-to-end test for checkout in the web app",
+		"Make the tool faster, from scratch", "write a test project setup with jest, ts-jest and eslint", "How do I build this app?", "Build the project and run the tests", "Create a simple app.py that prints hello",
+		"make a new game mode for the app", "create a GitHub Actions workflow for the project with lint, test and build jobs", "implement pagination in the users API with limit, offset and total count"];
+	t("looksLarge: changes to what is there, and tests, stay small", small2.filter((x) => mod.looksLarge(x)), []);
+	t("clearlyLarge: only a long spec or building in stages", [mod.clearlyLarge(big), mod.clearlyLarge("build a snake game piece by piece"), mod.clearlyLarge("Build a snake game"), mod.clearlyLarge("build me a todo app with auth, sharing, and reminders")], [true, true, false, false]);
 	const d = repo();
 	delete process.env.LETS_CODE_MANDATE_ON; process.env.LETS_CODE_PLAN_ON = "1";
 	const sec = (h, prompt) => { const s = {}; h.handlers.before_agent_start({ prompt, systemPromptOptions: { sections: s } }, { hasUI: true }); return s; };
@@ -738,11 +762,45 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	process.env.LETS_CODE_EXPERTS_ON = "1"; process.env.LETS_CODE_SUBAGENTS_ON = "1";
 	const start = (h, prompt) => h.handlers.before_agent_start({ prompt, systemPromptOptions: { sections: {} } }, h.ctx(d));
 	const modes = (h) => h.emitted.filter(([c]) => c === "lets-code:mode").map(([, x]) => x);
-	const yes = await load({}, { answers: [(o) => o[0]] }); await yes.start(d); await start(yes, big);
-	t("large request, UI: offered, plan first carries on by orchestration", [yes.selects.at(-1), yes.options.at(-1)], ["This request looks medium or large (a long spec, or many rules).", ["Plan it first, then carry it out by orchestration", "Go ahead in yolo mode"]]);
-	t("offer taken: in plan mode, writes refused by plan, not by the hold-back", [modes(yes).at(-1)?.role, /plan/i.test((await yes.call(d, "write", { path: join(d, "src/b.txt") }))?.reason ?? ""), /looks medium or large/.test((await yes.call(d, "write", { path: join(d, "src/b.txt") }))?.reason ?? "")], ["plan", true, false]);
-	const no = await load({}, { answers: [(o) => o[1]] }); await no.start(d); await start(no, big);
+	const yes = await load({}, { answers: [(o) => o[1]] }); await yes.start(d); await start(yes, big);
+	t("large request, UI: offered, orchestration in stages first, plan carries on by orchestration", [yes.selects.at(-1), yes.options.at(-1)], ["This request looks medium or large (a long spec, many rules, or an app or system to build).", ["Orchestrate it in stages (recommended)", "Plan it first, then carry it out by orchestration", "Go ahead in yolo mode"]]);
+	t("plan taken: in plan mode, writes refused by plan, not by the hold-back", [modes(yes).at(-1)?.role, /plan/i.test((await yes.call(d, "write", { path: join(d, "src/b.txt") }))?.reason ?? ""), /looks medium or large/.test((await yes.call(d, "write", { path: join(d, "src/b.txt") }))?.reason ?? "")], ["plan", true, false]);
+	const orch = await load({}, { answers: [(o) => o[0]] }); await orch.start(d);
+	const osec = {}; await orch.handlers.before_agent_start({ prompt: big, systemPromptOptions: { sections: osec } }, orch.ctx(d));
+	t("orchestration taken: in orchestration, its prompt (stages) in this very turn, with a notice", [modes(orch).at(-1)?.role, /built in stages/.test(osec.lets_code_mandate ?? ""), /## Stage 1/.test(osec.lets_code_mandate ?? ""), orch.notices.some((m) => /^mode: orchestration \(a large task/.test(m))], ["orchestration", true, true, true]);
+	t("orchestration taken: writes refused by orchestration", /orchestration/.test((await orch.call(d, "write", { path: join(d, "src/b.txt") }))?.reason ?? ""), true);
+	const no = await load({}, { answers: [(o) => o.at(-1)] }); await no.start(d); await start(no, big);
 	t("offer declined: no mode change, and no hold-back on the first write", [modes(no).length, await no.call(d, "write", { path: join(d, "src/b.txt") })], [0, undefined]);
+	// a short request that asks to build something large: offered too
+	const snake = await load({}, { answers: [(o) => o.at(-1)] }); await snake.start(d); await start(snake, "build a small browser snake game with a score board, levels and a settings panel, piece by piece");
+	t("short but large request: offered", snake.options.at(-1)?.[0], "Orchestrate it in stages (recommended)");
+	// LARGE_TASKS: orchestrate switches at once (no dialog), off offers nothing and holds nothing back
+	const sw = await load({ LETS_CODE_LARGE_TASKS: "orchestrate" }); await sw.start(d); await start(sw, big);
+	t("LARGE_TASKS=orchestrate: switched at once, with a notice, no dialog", [modes(sw).at(-1)?.role, sw.selects.length, sw.notices.some((m) => /LARGE_TASKS=orchestrate/.test(m))], ["orchestration", 0, true]);
+	const sws = await load({ LETS_CODE_LARGE_TASKS: "orchestrate" }); await sws.start(d); await start(sws, "Fix the typo in README.md.");
+	t("LARGE_TASKS=orchestrate: a small request stays", [modes(sws).length, sws.selects.length], [0, 0]);
+	const errs = []; const realErr = process.stderr.write.bind(process.stderr); process.stderr.write = (m) => { errs.push(String(m)); return true; };
+	const swh = await load({ LETS_CODE_LARGE_TASKS: "orchestrate" }, { ui: false }); await swh.start(d); await start(swh, big);
+	const swq = await load({ LETS_CODE_LARGE_TASKS: "orchestrate" }, { ui: false }); await swq.start(d); await start(swq, "Build a snake game");
+	process.stderr.write = realErr;
+	t("LARGE_TASKS=orchestrate, no UI: switched on a strong sign, with a line on stderr", [modes(swh).at(-1)?.role, errs.some((m) => /switched to orchestration \(LARGE_TASKS=orchestrate\)/.test(m))], ["orchestration", true]);
+	t("LARGE_TASKS=orchestrate, no UI: a weaker sign does not switch", [modes(swq).length, errs.length], [0, 1]);
+	// orchestration entered for a large task: its prompt says to send a stage plan; /orchestration by hand does not
+	const hint = await load({}, { answers: [(o) => o[0]] }); await hint.start(d);
+	const hs = {}; await hint.handlers.before_agent_start({ prompt: big, systemPromptOptions: { sections: hs } }, hint.ctx(d));
+	const hand = await load({}); await hand.start(d); await hand.commands.orchestration.handler("", hand.ctx(d));
+	const hh = {}; await hand.handlers.before_agent_start({ prompt: "hi", systemPromptOptions: { sections: hh } }, hand.ctx(d));
+	t("large task into orchestration: send it as brief stages, not one ticket", [hs.lets_code_mandate.includes(hint.mod.STAGED_HINT), (hh.lets_code_mandate ?? "").includes(hint.mod.STAGED_HINT)], [true, false]);
+	const off = await load({ LETS_CODE_LARGE_TASKS: "off" }, { ui: false }); await off.start(d);
+	const offSec = {}; await off.handlers.before_agent_start({ prompt: big, systemPromptOptions: { sections: offSec } }, off.ctx(d));
+	t("LARGE_TASKS=off: no offer, no section, no hold-back", [off.selects.length, "lets_code_task_size" in offSec, await off.call(d, "write", { path: join(d, "src/b.txt") })], [0, false, undefined]);
+	const offUi = await load({ LETS_CODE_LARGE_TASKS: "off" }); await offUi.start(d); await start(offUi, big);
+	t("LARGE_TASKS=off, UI: no offer", offUi.selects.length, 0);
+	delete process.env.LETS_CODE_LARGE_TASKS;
+	const bad = await load({ LETS_CODE_LARGE_TASKS: "maybe" }); t("LARGE_TASKS: anything else reads as suggest", bad.mod.readLargeTasks(), "suggest");
+	delete process.env.LETS_CODE_LARGE_TASKS;
+	const sec2 = {}; const so = await load({}); await so.start(d); await so.handlers.before_agent_start({ prompt: "hi", systemPromptOptions: { sections: sec2 } }, so.ctx(d));
+	t("orchestration there: the task-size section sends a large task to orchestration, in stages", [/goes to orchestration/.test(sec2.lets_code_task_size ?? ""), /split into stages, each built by its own software-factory run/.test(sec2.lets_code_task_size ?? "")], [true, true]);
 	const small = await load({}, { answers: [(o) => o[0]] }); await small.start(d); await start(small, "Fix the typo in README.md.");
 	t("small request: no offer", small.selects.length, 0);
 	const head = await load({}, { ui: false }); await head.start(d); await start(head, big);
@@ -751,11 +809,14 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	t("already in plan mode: no offer", inPlan.selects.length - n0, 0);
 	delete process.env.LETS_CODE_EXPERTS_ON;
 	const noExp = await load({}, { answers: [(o) => o[1]] }); await noExp.start(d); await start(noExp, big);
-	t("experts off: plan first, without orchestration", noExp.options.at(-1)?.[0], "Plan it first");
+	t("experts off: plan first, without orchestration", noExp.options.at(-1), ["Plan it first", "Go ahead in yolo mode"]);
+	const noExpSw = await load({ LETS_CODE_LARGE_TASKS: "orchestrate" }, { answers: [(o) => o.at(-1)] }); await noExpSw.start(d); await start(noExpSw, big);
+	t("experts off, LARGE_TASKS=orchestrate: today's plan offer, no switch", [noExpSw.options.at(-1), modes(noExpSw).length], [["Plan it first", "Go ahead in yolo mode"], 0]);
+	delete process.env.LETS_CODE_LARGE_TASKS;
 	delete process.env.LETS_CODE_SUBAGENTS_ON; delete process.env.LETS_CODE_ORCHESTRATOR_ON; delete process.env.LETS_CODE_PLAN_ON;
 	process.env.LETS_CODE_MANDATE_ON = "1";
 	const auto = await load({ LETS_CODE_MODE: "auto" }, { answers: [(o) => o[1]] }); await auto.start(d); await start(auto, big);
-	t("mandate on, auto: offered, go ahead names the mode", auto.options.at(-1)?.[1], "Go ahead in auto mode");
+	t("mandate on, auto: offered, go ahead names the mode", auto.options.at(-1)?.at(-1), "Go ahead in auto mode");
 }
 // --- the /mode menu and the agent's mode tool
 {

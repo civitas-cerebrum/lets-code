@@ -29,6 +29,43 @@ call points it there as well. It never gets `yolo` (that one is yours to
 pick), and a subagent has no `mode` tool. `LETS_CODE_MODE_SWITCH=auto`
 lets it switch without asking for one launch; you still see a notice with
 each switch and its reason.
+### Large tasks
+
+A request that looks large gets orchestration. Large is a long request
+(about 1400 characters, or 8 list lines), or a short one that asks to build
+something large: a verb of building (build, create, design, implement, set
+up, "I want", "I need", "can you build ...?") with an app, game, system,
+service or the like close after it, and one more sign: built in stages,
+step by step, piece by piece or from scratch; three or more parts named
+("with a score board, levels and a settings panel", or after a colon); or
+a new thing that is large by nature ("build a snake game", "write a pacman
+clone"). A question, a fix, a typo, "make the tool ..." (a change to what
+is there) or "end to end tests" is not large. No model call decides it.
+Where orchestration is there (the experts on, not `--no-mandate`) you are
+offered, at the start of such a request:
+
+```text
+This request looks medium or large (a long spec, many rules, or an app or system to build).
+> Orchestrate it in stages (recommended)
+  Plan it first, then carry it out by orchestration
+  Go ahead in auto mode
+```
+
+Orchestration builds it in stages (see [Software factory](experts.md#stages)).
+`LARGE_TASKS` (config, or `LETS_CODE_LARGE_TASKS`) decides what happens:
+`suggest` (the default) offers the choice above; `orchestrate` switches to
+orchestration at once, with a notice; `off` offers nothing and holds
+nothing back. Without a UI (`-p`, a script) `orchestrate` switches only on
+a strong sign, a long spec or building in stages, and says so on stderr: a
+guess there would start factory runs no one sees. Orchestration entered
+this way (the offer or the switch) is told to send the work as a stage
+plan, not one ticket, unless it really is one unit. Without orchestration the offer is plan
+first or go ahead, as before. Without a UI and with `suggest`, the first
+write of a large request is held back once, as before. The model is told
+the same in its prompt: a large task goes to orchestration (plan mode first
+when the approach is unclear), a medium one to plan mode, a small one
+straight ahead.
+
 Starting or resuming a software factory run (`/factory`, or the
 `software-factory` expert) switches the session into `orchestration` and keeps
 it there until you leave it with `/orchestration` (back to the mode you came

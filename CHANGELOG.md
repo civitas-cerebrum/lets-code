@@ -14,6 +14,35 @@
   `--orchestration` is given. `--thinking-level` with `-c` now applies (it
   was left to the session's). Resuming is documented in
   docs/memory-and-sessions.md
+- large tasks go to orchestration, built in stages: a short request that
+  asks to build an app, game or system (in stages, from scratch, or with
+  several parts named) now counts as large next to a long one; where
+  orchestration is there the offer leads with "Orchestrate it in stages
+  (recommended)", and `LARGE_TASKS` (`suggest`, `orchestrate`, `off`)
+  decides between offering and switching at once; `software-factory` takes
+  a stage plan (brief `stages`: a shared contract, stages in dependency
+  order, an integration stage last), checks it, and runs one factory run
+  per stage, one after another, each on the commits of the ones before,
+  with `STAGES.md` keeping the progress and the stages on `pi/stages-<id>`
+- the factory's test command is a test runner's: in prose ("Serve with
+  `python3 -m http.server 8080`; tests via `node --test`") the test runner
+  is taken, never a server, watcher or dev mode, which ran every baseline
+  and regression into the 10-minute timeout; a test command that names only
+  a server is refused, with why
+- stage plans: a plan sent as `ticket` is staged; a stage committed
+  unreviewed is marked so and the next stage waits for a decision; a stage
+  whose run cannot start can be started again; the plan's branch is not
+  moved under a checkout of it; `/factory status|list|resume` know plans;
+  `LARGE_TASKS=orchestrate` without a UI switches only on a strong sign,
+  with a line on stderr; detection also takes "I want/need …", "can you
+  build …?", step by step, parts after a colon and a new game or app of
+  its own, and no longer takes "make the tool …" or "end to end tests";
+  a plan without a test command (`how_to_run`) is refused; a plan stopped
+  after an unreviewed stage says so in `STAGES.md` on its branch; the
+  test command in prose is taken from its quoted spans first, the same on
+  every platform; more servers and watchers are told from test runners
+  (`make serve`, `flask --app x run`, `bundle exec rails s`, `cargo watch`,
+  `dotnet watch`, `ptw`, a server under `node_modules/.bin`)
 - the context window is discovered from llama.cpp's `llama-server` too
   (#137): its `/v1/models` gives the window as `meta.n_ctx` (the per-slot
   window it allocated, never `meta.n_ctx_train`), so a launch tracks the

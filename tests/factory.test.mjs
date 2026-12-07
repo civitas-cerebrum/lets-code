@@ -106,6 +106,26 @@ function fakeDeps(script, { decisions = {}, available = () => false } = {}) {
 const build = (content = "feature\n") => ({ cwd }) => { writeFileSync(join(cwd, "feature.txt"), content); return { text: "Done.\nSTATUS: DONE\n## Changes\n`feature.txt`: new\n## Tests\nnone", exitCode: 0, input: 300, output: 50, seconds: 2 }; };
 const PLAN = "STATUS: PLAN\n## Plan\n1. add feature.txt (C1)\n## Tests\n## Risks\nnone";
 const OK = { plan: [PLAN], build: [build()], "expert-review": ["VERDICT: APPROVE\n## Findings\nnone"], "design-review": ["VERDICT: APPROVE\n## Findings\nnone"], judge: ["## Verdict\nACCEPT all pass\n## Criteria\nC1: PASS x\nC2: PASS y"] };
+const PLAN3 = `Goal: a tiny game in three stages.
+
+## Contract
+- s1.txt holds "one"; s2.txt holds "two"
+
+## Stage 1: Core
+Scope: the core file.
+Provides: s1.txt
+Acceptance criteria:
+1. s1.txt exists
+
+## Stage 2: Extras
+Uses: s1.txt
+Acceptance criteria:
+1. s2.txt exists
+
+## Stage 3: Integration
+Acceptance criteria:
+1. s3.txt exists
+`;
 const root = join(agentDir, "lets-code-factory");
 const opts = (repo, extra = {}) => ({ ticket: readFileSync(join(repo, "TICKET.md"), "utf8"), repo, howToRun: "grep -q ok src/a.txt", root, ...extra });
 
@@ -401,6 +421,23 @@ const opts = (repo, extra = {}) => ({ ticket: readFileSync(join(repo, "TICKET.md
 		t("new: a subshell is a command, not a remark", (await F.shellCommand("(cd src && make test)", "x", fakeDeps(OK), work)), "(cd src && make test)");
 		t("new: a test command in prose: the command in its backticks", await F.shellCommand("Run the unit tests: `python3 -m unittest -v` from the repo root", "x", fakeDeps(OK), work), "python3 -m unittest -v");
 		t("new: prose with a remark span first: the span that is a command", await F.shellCommand("Use `the test file` then run `python3 -m pytest -q`", "x", fakeDeps(OK), work), "python3 -m pytest -q");
+		// the test command is a test runner's, never a server's (a live run's prose took the server: every suite run hit its timeout)
+		const live = "Serve statically, e.g. `python3 -m http.server 8080` in the repo root and open http://localhost:8080; tests via `node --test` (no dependencies).";
+		t("test command in prose: the test runner, not the server named first", await F.shellCommand(live, "x", fakeDeps(OK), work, true), "node --test");
+		t("test command in prose: npm test over npm start", await F.shellCommand("Start with `npm start`, test with `npm test`", "x", fakeDeps(OK), work, true), "npm test");
+		t("test command in prose whose first word is a program: the span, not the whole text (Git Bash finds Start as start)", await F.shellCommand("node apps start with `npm start`, test with `npm test`", "x", fakeDeps(OK), work, true), "npm test");
+		t("start command in prose whose first word is a program: the span", await F.shellCommand("node apps start with `npm start`", "x", fakeDeps(OK), work), "npm start");
+		t("test command in prose: a plain command that is no server is still taken", await F.shellCommand("run `make` then open the page", "x", fakeDeps(OK), work, true), "make");
+		let errS = ""; try { await F.shellCommand("python3 -m http.server 8080", "test command (how_to_run)", fakeDeps(OK), work, true); } catch (e) { errS = e.message; }
+		t("test command that is only a server: refused, with why", /names a server, which never ends .*give the test runner's command/.test(errS), true);
+		let errS2 = ""; try { await F.shellCommand("Serve it with `npx serve .` or `npm run dev`", "x", fakeDeps(OK), work, true); } catch (e) { errS2 = e.message; }
+		t("test command in prose naming only servers: refused", /names a server/.test(errS2), true);
+		t("the start command may be a server", await F.shellCommand("python3 -m http.server 8080", "start command", fakeDeps(OK), work), "python3 -m http.server 8080");
+		t("servers and runners told apart", [F.SERVER.test("vite"), F.SERVER.test("vite build"), F.SERVER.test("vitest run"), F.SERVER.test("npm run dev"), F.SERVER.test("npm test"), F.SERVER.test("flask run"), F.SERVER.test("jest --watch"), F.SERVER.test("go test ./..."), F.SERVER.test("cargo test")], [true, false, false, true, false, true, true, false, false]);
+		const servers = ["python3 -m http.server 8080", "npx serve .", "npm start", "npm run dev", "yarn preview", "vite", "vite --port 3000", "flask run", "python manage.py runserver", "uvicorn app:app", "jest --watchAll", "npm run test:watch", "make serve", "flask --app x run", "flask --app=x --debug run", "bundle exec rails s", "npx --yes http-server", "./node_modules/.bin/serve", "node_modules/.bin/http-server -p 8080", "cargo watch -x test", "dotnet watch test", "ptw", "pytest-watch -- -q", "cd web && npm run dev", "node server.js &", "docker compose up"];
+		const runners = ["npm run start:test", "npm run dev:test", "npm run serve-tests", "npx serve-test-runner", "pytest -k \"not uvicorn\"", "make test", "make", "flask --app x routes", "cargo test", "dotnet test", "vite build", "vitest run", "node --test", "npm test", "go test ./...", "cargo test", "python3 -m unittest -v", "make check", "cd web && npm test"];
+		t("SERVER: servers and watchers", servers.filter((c) => !F.SERVER.test(c)), []);
+		t("SERVER: test runners, whatever words their arguments hold", runners.filter((c) => F.SERVER.test(c)), []);
 		let err4 = ""; try { await F.shellCommand("Run the tests the usual way, with `pytest ((` maybe", "x", fakeDeps(OK), work); } catch (e) { err4 = e.message; }
 		t("new: prose whose spans do not parse: still refused", /is not a shell command that parses/.test(err4), true);
 		let err5 = ""; try { await F.shellCommand("Run the unit tests from the repo root", "x", fakeDeps(OK), work); } catch (e) { err5 = e.message; }
@@ -601,7 +638,7 @@ export async function runAgent(agent, task, cwd, signal, onProgress, meta) {
 	const fs = await import("node:fs"); const path = await import("node:path");
 	const stage = meta && meta.index;
 	let text = "VERDICT: APPROVE";
-	if (agent.name === "developer") { if (/Mode\\nplan/.test(task)) text = "STATUS: PLAN\\n## Plan\\n1. x"; else { fs.writeFileSync(path.join(cwd, "feature.txt"), "f\\n"); text = "STATUS: DONE\\n## Changes\\nfeature.txt"; } }
+	if (agent.name === "developer") { if (/Mode\\nplan/.test(task)) text = "STATUS: PLAN\\n## Plan\\n1. x"; else { const st = /# Stage (\\d) of/.exec(task); fs.writeFileSync(path.join(cwd, st ? "s" + st[1] + ".txt" : "feature.txt"), "f\\n"); text = "STATUS: DONE\\n## Changes\\nfeature.txt"; } }
 	if (agent.name === "acceptance-judge") text = "## Verdict\\nACCEPT";
 	return { text, exitCode: 0, input: 5, output: 1, turns: 1 };
 }
@@ -702,6 +739,40 @@ export function renderBrief(s, b) { return "Brief for the " + s.name + " expert.
 	t("expert: a repo that is not one", [r5.isError, /could not run: .*not a git repository/.test(r5.text)], [true, true]);
 	const r7 = await fm.runExpert({ ticket: "TICKET.md", repo: `${repo} (the repo; already set up)` }, ctx);
 	t("expert: a remark after the repo path is dropped", [/waits at its plan checkpoint/.test(r7.text), existsSync(`${repo} (the repo; already set up)`)], [true, false]);
+	// a stage plan through the expert: checked, approved by the user, one run per stage; resume by the plan's id
+	selects.length = 0;
+	const sp0 = await fm.runExpert({ stages: "## Stage 1: Integration\nAcceptance criteria:\n1. a" }, ctx);
+	t("expert, stages: a broken plan is refused with the format, nothing runs", [sp0.isError, sp0.text.startsWith("Nothing ran: the stage plan has 1 stage"), sp0.text.includes(F.STAGE_FORMAT), selects.length], [true, true, true, 0]);
+	const spNone = await fm.runExpert({ stages: PLAN3 }, ctx);
+	t("expert, stages: a plan without how_to_run is refused before the user is asked, nothing runs", [spNone.isError, spNone.text, selects.length], [true, `Nothing ran: ${F.NO_SUITE}`, 0]);
+	const spNo = await fm.runExpert({ stages: PLAN3, how_to_run: "grep -q ok src/a.txt" }, { ...ctx, ui: { ...ui, select: async (title, o) => { selects.push(title.split("\n")[0]); return "Stop"; } } });
+	t("expert, stages: the user is asked to approve the plan; a stop runs nothing", [selects.at(-1), spNo.isError, /did not approve the stage plan/.test(spNo.text)], ["Stage plan: 3 stages, each its own software-factory run, one after another", true, true]);
+	const sp = await fm.runExpert({ stages: PLAN3, how_to_run: "grep -q ok src/a.txt" }, ctx, undefined, () => {}, "call-90");
+	const seqId = /^stage plan (stages-\S+):/.exec(sp.text)?.[1];
+	t("expert, stages: approved, stage 1's run waits at its plan for the orchestrator", [sp.isError, /stage 1 of 3, Core/.test(sp.text), /waits at its plan checkpoint/.test(sp.text), !!seqId], [false, true, true, true]);
+	const sp2 = await fm.runExpert({ resume: seqId, decision: "approve" }, ctx, undefined, () => {}, "call-90");
+	t("expert, stages: resume by the plan's id: stage 1 committed, stage 2 started and waits", [sp2.isError, /stage 2 of 3, Extras/.test(sp2.text), /Stage 1, Core: done/.test(sp2.text), /waits at its plan checkpoint/.test(sp2.text)], [false, true, true, true]);
+	// after a restart (a session resumed with -c): a fresh module, nothing in memory, resume by the plan's id
+	writeFileSync(join(ext, "factory-restarted.ts"), src);
+	const fm2 = await import(pathToFileURL(join(ext, "factory-restarted.ts")).href);
+	const spR = await fm2.runExpert({ resume: seqId, decision: "approve" }, { ...ctx, hasUI: false }, undefined, () => {}, "call-91");
+	t("expert, stages, after a restart: resume by the plan's id goes on from where it stands", [spR.isError, /stage 3 of 3, Integration/.test(spR.text), /Stage 2, Extras: done/.test(spR.text)], [false, true, true]);
+	const old1 = await fm2.runExpert({ resume: F.loadStages(seqId).stages[0].run, decision: "approve" }, ctx);
+	t("expert, stages: resuming a stage the plan has gone past runs nothing, says where it stands", [old1.isError, /stage 3 of 3, Integration/.test(old1.text), F.loadStages(seqId).stages.map((p) => p.status)], [false, true, ["done", "done", "running"]]);
+	const run3 = F.loadStages(seqId).stages[2].run;
+	const sp3 = await fm.runExpert({ resume: run3, decision: "approve" }, ctx, undefined, () => {}, "call-90");
+	t("expert, stages: resume by the stage's run id goes on with the plan too: the last stage done, the plan done", [/^stage plan \S+: done, all 3 stages committed on pi\/stages-/.test(sp3.text), F.loadStages(seqId).status], [true, "done"]);
+	// a stage plan sent as the ticket (seen live) is staged; a broken one is refused with the format
+	const tk = await fm.runExpert({ ticket: PLAN3, how_to_run: "grep -q ok src/a.txt" }, { ...ctx, hasUI: false }, undefined, () => {}, "call-92");
+	t("expert: a stage plan sent as ticket is staged", /^stage plan stages-\S+: stage 1 of 3, Core/.test(tk.text), true);
+	const tkBad = await fm.runExpert({ ticket: PLAN3.replace("## Contract", "## Notes") }, { ...ctx, hasUI: false });
+	t("expert: a broken stage plan sent as ticket is refused with the format", [tkBad.isError, /no "## Contract" section/.test(tkBad.text)], [true, true]);
+	t("expert: a ticket with one stage heading stays a ticket", F.stageHeadings("# T\n## Stage 1: x\nAcceptance criteria:\n1. a"), 1);
+	const tkId = /^stage plan (stages-\S+):/.exec(tk.text)[1];
+	t("/factory status <plan>", (await said(`status ${tkId}`)).startsWith(`stage plan ${tkId}: stage 1 of 3, Core`), true);
+	t("/factory list shows the plans and which runs are their stages", [(await said("list")).includes(`${tkId}  stage plan: stage 1 of 3, Core`), / \(a stage of stages-/.test(await said("list"))], [true, true]);
+	const viaCmd = await said(`resume ${tkId}`);
+	t("/factory resume <plan>: the plan goes on, its checkpoints as dialogs, the next stage started", [/^stage plan \S+: stage 2 of 3, Extras/.test(viaCmd) || /stage 3 of 3|done, all 3 stages/.test(viaCmd), /\/factory resume/.test(viaCmd) || /done, all 3/.test(viaCmd)], [true, true]);
 	// the user's own /factory: a stop in a dialog, and /factory resume asks that checkpoint again
 	const stopUi = { ...ui, select: async (title, options) => (title.includes("plan") ? "Stop" : options[0]) };
 	const out6 = []; await cmds.factory.handler("start TICKET.md", { ...ctx, ui: { ...stopUi, notify: (m) => out6.push(m) } });
@@ -713,6 +784,106 @@ export function renderBrief(s, b) { return "Brief for the " + s.name + " expert.
 	const old = await fm.runExpert({ resume: id4, decision: "keep" }, ctx);
 	t("expert: an older ledger's stop is resumed from its note", [old.isError, /left uncommitted/.test(old.text)], [false, true]);
 	t("session: /factory resume of a stopped run goes on from there", /done, committed/.test(out6b.join("\n")), true);
+}
+
+// ------------------------------------------------------------------ stages: one run per stage, in order
+{
+	const p = F.parseStages(PLAN3);
+	t("stages: parsed, in order, with the contract and goal", [p.stages.map((x) => x.title), p.contract, p.goal], [["Core", "Extras", "Integration"], '- s1.txt holds "one"; s2.txt holds "two"', "Goal: a tiny game in three stages."]);
+	t("stages: each stage's criteria", p.stages.map((x) => F.parseCriteria(x.body)), [["s1.txt exists"], ["s2.txt exists"], ["s3.txt exists"]]);
+	t("stages: a sub-heading stays in its stage", F.parseStages(PLAN3.replace("Uses: s1.txt", "### Interfaces it uses\ns1.txt")).stages[1].body.includes("### Interfaces it uses"), true);
+	const bad = (x) => F.parseStages(x);
+	t("stages refused: one stage", /has 1 stage: a stage plan has two or more/.test(bad("## Contract\nx\n## Stage 1: Integration\nAcceptance criteria:\n1. a")), true);
+	t("stages refused: no contract", /no "## Contract" section/.test(bad(PLAN3.replace("## Contract", "## Notes"))), true);
+	t("stages refused: a stage without criteria", bad(PLAN3.replace("Acceptance criteria:\n1. s2.txt exists", "do it")), "has no acceptance criteria in stage 2 (Extras)");
+	t("stages refused: no integration stage last", bad(PLAN3.replace("Stage 3: Integration", "Stage 3: Polish")), "does not end with an integration stage");
+	const S = { stages: [{ title: "Core", body: "B1", status: "done", summary: "files s1.txt; made s1" }, { title: "Extras", body: "Acceptance criteria:\n1. s2.txt exists", status: "pending" }], contract: "CONTRACT-X", goal: "GOAL-Y" };
+	const tk = F.stageTicket(S, 1);
+	t("stage ticket: its title, criteria, the contract, the goal, what came before", [tk.startsWith("# Stage 2 of 2: Extras"), F.parseCriteria(tk), tk.includes("CONTRACT-X"), tk.includes("GOAL-Y"), tk.includes("- Stage 1, Core: files s1.txt; made s1")], [true, ["s2.txt exists"], true, true, true]);
+}
+{
+	// each stage's developer writes its file; it checks what the stages before left
+	const repo = makeRepo("stages"); const seen = [];
+	const dev = ({ cwd, brief }) => { const i = /# Stage (\d) of 3/.exec(brief.task)?.[1]; seen.push([i, existsSync(join(cwd, "s1.txt")), existsSync(join(cwd, "s2.txt")), existsSync(join(cwd, "STAGES.md"))]); writeFileSync(join(cwd, `s${i}.txt`), `${i}\n`); return { text: `STATUS: DONE\n## Changes\ns${i}.txt: new`, exitCode: 0, input: 1, output: 1, seconds: 1 }; };
+	const fd = fakeDeps({ ...OK, build: [dev], judge: ["## Verdict\nACCEPT\n## Criteria\nC1: PASS x"] });
+	const { S, L } = await F.startStages({ plan: PLAN3, repo, howToRun: "grep -q ok src/a.txt", root }, fd);
+	t("stages: every stage run, done", [S.status, S.stages.map((p) => p.status), L.status], ["done", ["done", "done", "done"], "done"]);
+	t("stages: one run each, in order, each its own run", [new Set(S.stages.map((p) => p.run)).size, S.stages.map((p) => F.loadLedger(p.run).seq)], [3, [S.id, S.id, S.id]]);
+	t("stages: each stage starts on the stages before (and STAGES.md)", seen, [["1", false, false, true], ["2", true, false, true], ["3", true, true, true]]);
+	const runs = S.stages.map((p) => F.loadLedger(p.run));
+	t("stages: a stage starts only after the one before was committed", runs.slice(1).map((R, i) => R.created >= runs[i].updated && git(repo, "merge-base", "--is-ancestor", runs[i].commit, R.base) === ""), [true, true]);
+	t("stages: no stage's diff carries STAGES.md", runs.map((R) => git(repo, "diff", "--name-only", R.base, R.commit)), ["s1.txt", "s2.txt", "s3.txt"]);
+	const doc = git(repo, "show", `${S.branch}:STAGES.md`);
+	t("stages: the branch has every stage and STAGES.md with the progress", [git(repo, "ls-tree", "--name-only", S.branch).split("\n").filter((f) => /^s\d|STAGES/.test(f)), /- \[x\] Stage 3, Integration: done/.test(doc), doc.includes("## Contract")], [["STAGES.md", "s1.txt", "s2.txt", "s3.txt"], true, true]);
+	t("stages: the user's checkout untouched", [git(repo, "status", "--porcelain"), git(repo, "rev-parse", "--abbrev-ref", "HEAD")], ["", "main"]);
+	t("stages: a stage's ticket carries what came before", F.loadLedger(S.stages[2].run).ticket.includes("- Stage 1, Core: files s1.txt"), true);
+	t("stages: the report", F.stagesReport(S, L).split("\n")[0], `stage plan ${S.id}: done, all 3 stages committed on ${S.branch}`);
+	const before = F.listRuns(root).length;
+	const srv = await F.startStages({ plan: PLAN3, repo, howToRun: "Serve with `python3 -m http.server 8080`", root }, fd).then(() => "ran", (e) => e.message);
+	t("stages: a test command that is a server is refused before the plan is made", [/names a server/.test(srv), F.listRuns(root).length], [true, before]);
+	const nStages = F.listStages(root).length;
+	t("stages: a plan without a test command is refused before it is made", [await F.startStages({ plan: PLAN3, repo, root }, fd).then(() => "ran", (e) => e.message), F.listStages(root).length], [F.NO_SUITE, nStages]);
+	t("stages: refused before anything runs", await F.startStages({ plan: "## Stage 1: x", repo, root }, fd).then(() => "ran", (e) => e.message), "the stage plan has 1 stage: a stage plan has two or more (one ticket goes as brief ticket)");
+}
+{
+	// the orchestrator decides: each stage comes back at its plan; the next starts only after a resume commits the last
+	const repo = makeRepo("stages-orch");
+	const dev = ({ cwd, brief }) => { const i = /# Stage (\d) of 3/.exec(brief.task)?.[1]; writeFileSync(join(cwd, `s${i}.txt`), `${i}\n`); return { text: "STATUS: DONE\n## Changes\nx", exitCode: 0, input: 1, output: 1, seconds: 1 }; };
+	const fd = fakeDeps({ ...OK, build: [dev], judge: ["## Verdict\nACCEPT\n## Criteria\nC1: PASS x"] }); fd.checkpoint = F.orchestrated();
+	const a = await F.startStages({ plan: PLAN3, repo, howToRun: "grep -q ok src/a.txt", root }, fd);
+	t("stages, orchestrated: stage 1 waits at its plan, stage 2 not started", [a.L.waiting, a.S.stages.map((p) => p.status), !!a.S.stages[1].run], ["plan", ["running", "pending", "pending"], false]);
+	t("stages, orchestrated: the report has the plan's line and the resume call", [F.stagesReport(a.S, a.L).split("\n")[0], F.stagesReport(a.S, a.L).includes(`resume: "${a.L.id}"`)], [`stage plan ${a.S.id}: stage 1 of 3, Core`, true]);
+	const L1 = await F.resumeRun(a.L.id, { ...fd, checkpoint: F.orchestrated({ action: "approve", by: "the orchestrator" }) }, root);
+	const L2 = await F.stepStages(F.loadStages(a.S.id, root), L1, { ...fd, checkpoint: F.orchestrated() }, { root });
+	const S2 = F.loadStages(a.S.id, root);
+	t("stages, orchestrated: stage 1 committed, then stage 2 started and waits at its plan", [L1.status, !!L1.commit, S2.stages.map((p) => p.status), L2.id === S2.stages[1].run, L2.waiting], ["done", true, ["done", "running", "pending"], true, "plan"]);
+}
+
+// ------------------------------------------------------------------ stages: the edges (start failures, unreviewed stages, a checked-out branch)
+{
+	const dev = ({ cwd, brief }) => { const i = /# Stage (\d) of 3/.exec(brief.task)?.[1]; writeFileSync(join(cwd, `s${i}.txt`), `${i}\n`); return { text: "STATUS: DONE\n## Changes\nx", exitCode: 0, input: 1, output: 1, seconds: 1 }; };
+	const judge = ["## Verdict\nACCEPT\n## Criteria\nC1: PASS x"];
+	// a stage whose run cannot start: no run left behind, the error kept, a resume starts it again
+	const repo = makeRepo("stages-fail"); const fd = fakeDeps({ ...OK, build: [dev], judge }); fd.checkpoint = F.orchestrated();
+	const real = fd.exec; let breakIt = true; fd.exec = (cmd, cwd, ms) => (breakIt && /worktree add/.test(cmd) ? Promise.resolve({ code: 1, out: "fatal: injected", stdout: "" }) : real(cmd, cwd, ms));
+	const err = await F.startStages({ plan: PLAN3, repo, howToRun: "grep -q ok src/a.txt", root }, fd).then(() => "", (e) => e.message);
+	const Sf = F.listStages(root).find((S) => /injected/.test(S.stages[0].error ?? ""));   // by its error: the repo's path reads otherwise on Windows (8.3 names)
+	t("stages: a stage that cannot start leaves no run, keeps the error, stops the plan", [/injected/.test(err), Sf.status, Sf.stages[0].status, Sf.stages[0].run, /injected/.test(Sf.stages[0].error), /could not start/.test(F.stagesReport(Sf, null))], [true, "stopped", "pending", undefined, true, true]);
+	breakIt = false;
+	const Lf = await F.continueStages(Sf, fd, { root });
+	t("stages: resuming the plan starts that stage again", [Lf.waiting, Sf.status, Sf.stages[0].status, !!Sf.stages[0].run, Sf.stages[0].error], ["plan", "running", "running", true, undefined]);
+}
+{
+	// stage 1 committed unreviewed (its review never gave a verdict): the next stage waits for a decision
+	const repo = makeRepo("stages-unrev");
+	const dev = ({ cwd, brief }) => { const i = /# Stage (\d) of 3/.exec(brief.task)?.[1]; writeFileSync(join(cwd, `s${i}.txt`), `${i}\n`); return { text: "STATUS: DONE\n## Changes\nx", exitCode: 0, input: 1, output: 1, seconds: 1 }; };
+	const review = ({ brief }) => ({ text: /Stage 1 of 3/.test(brief.context) ? "I looked at it." : "VERDICT: APPROVE\n## Findings\nnone", exitCode: 0, input: 1, output: 1, seconds: 1 });
+	const fd = fakeDeps({ ...OK, build: [dev], "expert-review": [review], judge: ["## Verdict\nACCEPT\n## Criteria\nC1: PASS x"] }, { decisions: { blocked: { action: "stop" } } });
+	const { S, L } = await F.startStages({ plan: PLAN3, repo, howToRun: "grep -q ok src/a.txt", root }, fd);
+	const doc = git(repo, "show", `${S.branch}:STAGES.md`);
+	t("stages: an unreviewed stage is marked, and the next one waits for a decision", [L.unreviewed, S.status, S.stages.map((p) => p.status), S.stages[0].unreviewed, !!S.stages[1].run], [true, "waiting", ["done", "pending", "pending"], true, false]);
+	t("stages: UNREVIEWED in STAGES.md and the report, with the call that decides", [/Stage 1, Core: done \(UNREVIEWED/.test(doc), /waiting for a decision/.test(F.stagesReport(S, L)), F.stagesReport(S, L).includes(`resume: "${S.id}", decision: "continue | stop"`)], [true, true, true]);
+	const asked = []; const no = await F.stepStages(F.loadStages(S.id, root), F.loadLedger(S.stages[0].run, root), fd, { root, ask: async (q) => { asked.push(q); return false; } });
+	const docNo = git(repo, "show", `${S.branch}:STAGES.md`);
+	t("stages: with a UI the user is asked; no stops the plan", [/committed unreviewed/.test(asked[0] ?? ""), F.loadStages(S.id, root).status], [true, "stopped"]);
+	t("stages: stopped there, STAGES.md on the branch says so: stage 1 done UNREVIEWED, the plan stopped", [/Stage 1, Core: done \(UNREVIEWED/.test(docNo), /stopped/i.test(docNo), git(repo, "log", "-1", "--format=%s", S.branch)], [true, true, "stages: stopped after stage 1, committed unreviewed"]);
+	const S2 = F.loadStages(S.id, root); S2.status = "waiting"; F.saveStages(S2, root);
+	const L2 = await F.continueStages(S2, fd, { root, go: true });
+	t("stages: decision continue starts the next stage, and its ticket says what it builds on", [S2.status, S2.stages[1].status, /UNREVIEWED: committed from a blocked run.*check what you build on/.test(F.loadLedger(S2.stages[1].run, root).ticket), L2.id === S2.stages[2].run], ["done", "done", true, true]);
+}
+{
+	// the plan's branch checked out somewhere: refused, not moved under that checkout
+	const repo = makeRepo("stages-co");
+	const dev = ({ cwd, brief }) => { const i = /# Stage (\d) of 3/.exec(brief.task)?.[1]; writeFileSync(join(cwd, `s${i}.txt`), `${i}\n`); return { text: "STATUS: DONE\n## Changes\nx", exitCode: 0, input: 1, output: 1, seconds: 1 }; };
+	const fd = fakeDeps({ ...OK, build: [dev], judge: ["## Verdict\nACCEPT\n## Criteria\nC1: PASS x"] }); fd.checkpoint = F.orchestrated();
+	const a = await F.startStages({ plan: PLAN3, repo, howToRun: "grep -q ok src/a.txt", root }, fd);
+	const co = join(work, "stages-co-view"); git(repo, "worktree", "add", "-q", co, a.S.branch);
+	const L1 = await F.resumeRun(a.L.id, { ...fd, checkpoint: F.orchestrated({ action: "approve", by: "x" }) }, root);
+	const e = await F.stepStages(F.loadStages(a.S.id, root), L1, { ...fd, checkpoint: F.orchestrated() }, { root }).then(() => "", (x) => x.message);
+	t("stages: the plan's branch checked out: refused with how to go on, that checkout untouched", [/is checked out in .*stages-co-view.*switch that checkout/.test(e), git(co, "status", "--porcelain"), F.loadStages(a.S.id, root).status], [true, "", "stopped"]);
+	git(co, "switch", "-q", "--detach");
+	const L2 = await F.continueStages(F.loadStages(a.S.id, root), { ...fd, checkpoint: F.orchestrated() }, { root });
+	t("stages: once switched away, resuming the plan goes on", [L2?.waiting, F.loadStages(a.S.id, root).stages.map((p) => p.status)], ["plan", ["done", "running", "pending"]]);
 }
 
 // ------------------------------------------------------------------ ids: never one a run or a branch already has

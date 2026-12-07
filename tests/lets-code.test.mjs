@@ -154,7 +154,7 @@ const ok = (name) => `export default function (pi) { globalThis.__loaded.push(${
 		const f = fake(main); await m.restoreSelection(f.pi, { reason }, f.ctx);
 		t(`#132 ${reason}: the session's model, then its level (after the model's)`, [f.st.calls, f.st.model.id, f.st.level], [["model picked", "thinking high"], "picked", "high"]);
 	}
-	for (const reason of ["startup", "new", "reload", undefined]) {
+	for (const reason of ["new", "reload", undefined]) {
 		const f = fake(main); await m.restoreSelection(f.pi, { reason }, f.ctx);
 		t(`#132 ${reason ?? "no reason"}: left to pi (the launch's, or the session as it is)`, f.st.calls, []);
 	}
@@ -165,6 +165,40 @@ const ok = (name) => `export default function (pi) { globalThis.__loaded.push(${
 	for (const f of [join(work, "agent", "lets-code-runs", "s1", "r1.view.jsonl"), join(work, "agent", "lets-code-runs", "s1", "r1.pi.jsonl")]) {
 		const v = fake(f); await m.restoreSelection(v.pi, { reason: "resume" }, v.ctx);
 		t(`#132 a subagent's session (${f.split(/[\\/]/).pop()}): the view's to set, not touched here`, v.st.calls, []);
+	}
+	// startup: a session resumed at launch (-c, -r, --session): its own model and level
+	{
+		const f = fake(main); await m.restoreSelection(f.pi, { reason: "startup" }, f.ctx);
+		t("resume at launch: the session's model, then its level", [f.st.calls, f.st.model.id, f.st.level], [["model picked", "thinking high"], "picked", "high"]);
+		const nu = fake(main, [{ type: "model_change", provider: "lets-code", modelId: "picked" }, { type: "thinking_level_change", thinkingLevel: "high" }]); await m.restoreSelection(nu.pi, { reason: "startup" }, nu.ctx);
+		t("resume at launch: a new session (no messages): the launch's", nu.st.calls, []);
+		process.env.LETS_CODE_PIN_MODEL = "1";
+		const pm = fake(main); await m.restoreSelection(pm.pi, { reason: "startup" }, pm.ctx);
+		t("resume at launch: --model on the command line wins (written as the session's model); the session's level", [pm.st.calls, pm.st.model.id], [["model launch", "thinking high"], "launch"]);
+		const ps = fake(main, [...branch.slice(0, 3)]); await m.restoreSelection(ps.pi, { reason: "startup" }, ps.ctx);
+		t("resume at launch: --model, the session's already: nothing written", ps.st.calls, ["thinking medium"]);
+		const pr = fake(main); await m.restoreSelection(pr.pi, { reason: "resume" }, pr.ctx);
+		t("resume at launch: the pin is the launch's: /resume later takes the session's", pr.st.model.id, "picked");
+		delete process.env.LETS_CODE_PIN_MODEL; process.env.LETS_CODE_PIN_THINKING = "low";
+		const pt = fake(main); pt.st.level = "medium"; await m.restoreSelection(pt.pi, { reason: "startup" }, pt.ctx);
+		t("resume at launch: --thinking-level on the command line wins (after the session's model)", [pt.st.calls, pt.st.model.id, pt.st.level], [["model picked", "thinking low"], "picked", "low"]);
+		delete process.env.LETS_CODE_PIN_THINKING;
+		const notes = [];
+		const gone = fake(main, [{ type: "message" }, { type: "model_change", provider: "lets-code", modelId: "removed" }, { type: "thinking_level_change", thinkingLevel: "high" }]);
+		gone.ctx.hasUI = true; gone.ctx.ui = { notify: (msg, kind) => notes.push([msg, kind]) };
+		await m.restoreSelection(gone.pi, { reason: "startup" }, gone.ctx);
+		t("resume at launch: a model no longer registered: the launch's, the level, a note", [gone.st.calls, gone.st.model.id, notes.length, /lets-code\/removed is not available now; going on with lets-code\/launch/.test(notes[0]?.[0] ?? ""), notes[0]?.[1]], [["thinking high"], "launch", 1, true, "warning"]);
+		const nokey = fake(main); nokey.pi.setModel = async () => false; nokey.ctx.hasUI = true; nokey.ctx.ui = { notify: (msg) => notes.push([msg]) };
+		await m.restoreSelection(nokey.pi, { reason: "startup" }, nokey.ctx);
+		t("resume at launch: a model with no key now: the launch's, a note", [nokey.st.model.id, /not usable now \(no key for it\)/.test(notes.at(-1)?.[0] ?? "")], ["launch", true]);
+		process.env.LETS_CODE_SUBAGENT_DEPTH = "1";
+		const sub = fake(main); await m.restoreSelection(sub.pi, { reason: "startup" }, sub.ctx);
+		t("resume at launch: a subagent's launch: left to its own flags", sub.st.calls, []);
+		delete process.env.LETS_CODE_SUBAGENT_DEPTH;
+		for (const file of [join(work, "agent", "lets-code-runs", "s1", "r1.view.jsonl"), join(work, "agent", "lets-code-runs", "s1", "r1.pi.jsonl")]) {
+			const v = fake(file); await m.restoreSelection(v.pi, { reason: "startup" }, v.ctx);
+			t(`resume at launch: a subagent's session (${file.split(/[\\/]/).pop()}): not touched`, v.st.calls, []);
+		}
 	}
 	// after the modules' own session_start: the subagent view knows the main session is open
 	const order = [];

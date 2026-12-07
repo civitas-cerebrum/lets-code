@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- a session resumed at launch (`lets-code -c`, `-r`, `--session`,
+  `--session-id`) comes back in its own mode, model and thinking level,
+  not the launch's: the mode is now written in the session file when it
+  changes, and the model and level are read from the session's own
+  entries. A flag on the command line wins (`--model`, `--thinking-level`
+  or pi's `--thinking`, `--mandate <mode>`, `--orchestration`); the config
+  and `LETS_CODE_*` settings do not. A model that is no longer there is
+  not forced: the launch's is used, with a note. `--thinking-level` with
+  `-c` now applies (it was left to the session's). Resuming is documented
+  in docs/memory-and-sessions.md
 - watching a subagent's session no longer pauses the main session (#133):
   the run is shown in place whether the main session works or rests, so a
   report that arrives meanwhile (a background run done, a run near its

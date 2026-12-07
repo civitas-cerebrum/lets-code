@@ -67,6 +67,11 @@
 #                                go before it); in a session, the video expert
 #   lets-code [args...]          launch pi (args pass to `pi`, e.g.
 #                                `lets-code -p "hello"` for one-shot print mode)
+#   lets-code -c | -r            resume the last session here, or pick one (pi's
+#                                --continue, --resume; also --session <file>): it
+#                                comes back in its own mode, model and thinking
+#                                level; --model, --thinking-level, --mandate <mode>
+#                                and --orchestration on the command line win
 #   lets-code --url <base> ...   one-off endpoint override
 #   lets-code --model <id> ...   one-off model override
 #   lets-code --context <tok>    context window (default: auto-discovered)
@@ -1529,17 +1534,36 @@ export function ownSelection(branch: any[]): { provider?: string; modelId?: stri
 }
 // a subagent's session, or the subagent view's copy of it: the view's to set
 const RUN_SESSION = /[\\/]lets-code-runs[\\/][^\\/]+[\\/][^\\/]+\.(pi|view)\.jsonl$/;
+// At startup too, for a session resumed at launch (-c, -r, --session,
+// --session-id): lets-code starts pi with the launch's --model, which beat the
+// session's own. A model or level named on this command line wins
+// (LETS_CODE_PIN_MODEL, LETS_CODE_PIN_THINKING, set by the launcher); the
+// config's do not. A new session (no messages yet) is left to the launch.
 export async function restoreSelection(pi: any, e: any, ctx: any): Promise<void> {
-	if (e?.reason !== "resume" && e?.reason !== "fork") return;   // startup and /new: the launch's; /reload keeps the session
+	const startup = e?.reason === "startup";
+	if (!startup && e?.reason !== "resume" && e?.reason !== "fork") return;   // /new: the launch's; /reload keeps the session
 	const sm = ctx?.sessionManager;
 	if (RUN_SESSION.test(String(sm?.getSessionFile?.() ?? ""))) return;
-	const own = ownSelection(sm?.getBranch?.() ?? []);
+	const branch: any[] = sm?.getBranch?.() ?? [];
+	if (startup && (Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0 || !branch.some((x) => x?.type === "message"))) return;
+	const own = ownSelection(branch);
+	const pinModel = startup && process.env.LETS_CODE_PIN_MODEL === "1";
+	const level = (startup && process.env.LETS_CODE_PIN_THINKING) || own.level;
 	const now = ctx?.model;
-	if (own.modelId && !(now?.provider === own.provider && now?.id === own.modelId)) {
+	const differs = !!own.modelId && !(now?.provider === own.provider && now?.id === own.modelId);
+	// the command line's model: written to the session as its model from here
+	// (pi does not write a --model it opened a session with), so a later -c keeps it
+	if (pinModel && differs && now) { try { await pi.setModel(now); } catch { /* not written: the launch's still runs */ } }
+	if (!pinModel && differs) {
 		const m = ctx?.modelRegistry?.find?.(own.provider, own.modelId);
-		if (m) { try { await pi.setModel(m); } catch { /* no key for it now: the launch's model stays */ } }
+		let ok = false;
+		if (m) { try { ok = (await pi.setModel(m)) !== false; } catch { /* no key for it now */ } }
+		if (!ok) {
+			const msg = `lets-code: this session's model ${own.provider}/${own.modelId} is ${m ? "not usable now (no key for it)" : "not available now"}; going on with ${now?.provider ?? "?"}/${now?.id ?? "?"} (/model picks another)`;
+			if (ctx?.hasUI && ctx.ui?.notify) ctx.ui.notify(msg, "warning"); else if (startup) console.error(msg);
+		}
 	}
-	if (own.level && pi.getThinkingLevel?.() !== own.level) { try { pi.setThinkingLevel?.(own.level); } catch { /* the level stays */ } }
+	if (level && pi.getThinkingLevel?.() !== level) { try { pi.setThinkingLevel?.(level); } catch { /* the level stays */ } }
 }
 
 export default async function (pi: ExtensionAPI) {
@@ -7853,6 +7877,20 @@ const short = (s: string, n = 190) => (s.length > n ? `${s.slice(0, n - 1)}…` 
 interface Kept { on: boolean; roleName: string; before: string; planFrom: string; allowed: Set<string> }
 // a subagent's session file, or the subagent view's copy of it
 const VIEW_COPY = /[\\/]lets-code-runs[\\/][^\\/]+[\\/][^\\/]+\.(pi|view)\.jsonl$/;
+// The mode is written in the session file too (a custom entry, at each
+// change), so a session resumed after lets-code was restarted (-c, -r,
+// --session) comes back in it: the per-process state above is gone by then.
+// Grants ("Allow for this session") are not written: they end with the process.
+export const MODE_ENTRY = "lets-code-mode";
+export interface SavedMode { on: boolean; mode: string; before: string; planFrom: string }
+export function savedMode(branch: any[]): SavedMode | undefined {
+	for (let i = (branch ?? []).length - 1; i >= 0; i--) {
+		const e = branch[i];
+		if (e?.type === "custom" && e.customType === MODE_ENTRY && typeof e.data?.mode === "string" && e.data.mode)
+			return { on: e.data.on === true, mode: modeName(e.data.mode), before: modeName(String(e.data.before ?? "")), planFrom: modeName(String(e.data.planFrom ?? "")) };
+	}
+	return undefined;
+}
 
 export default function (pi: ExtensionAPI) {
 	if (MODES_OFF && !(Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0)) {
@@ -7884,7 +7922,16 @@ export default function (pi: ExtensionAPI) {
 	// it has the mode of the main session it was opened from.
 	const kept = ((globalThis as any)[Symbol.for("lets-code.mandate")] ??= { byFile: new Map<string, Kept>(), home: "" }) as { byFile: Map<string, Kept>; home: string };
 	let key = "";
-	const keep = () => { if (key) kept.byFile.set(key, { on, roleName, before, planFrom, allowed: allowedForSession }); };   // "": no file, no id: not kept
+	// writes: this session's file takes the mode (not a view's copy, not a
+	// subagent's); written: the record it holds last ("" none)
+	let writes = false, written = "";
+	const record = () => JSON.stringify({ on, mode: roleName, before, planFrom });
+	const keep = () => {
+		if (key) kept.byFile.set(key, { on, roleName, before, planFrom, allowed: allowedForSession });   // "": no file, no id: not kept
+		// a session never put in a mode gets no record: it is the launch's, as before
+		if (!writes || record() === written || (!written && !on)) return;
+		try { (pi as any).appendEntry?.(MODE_ENTRY, { on, mode: roleName, before, planFrom }); written = record(); } catch { /* never fatal */ }
+	};
 
 	const log = (event: string, detail: Record<string, unknown>) => {
 		try { mkdirSync(dirname(LOG), { recursive: true }); appendFileSync(LOG, JSON.stringify({ t: Date.now(), role: roleName, event, ...detail }) + "\n"); } catch { /* never fatal */ }
@@ -7930,11 +7977,19 @@ export default function (pi: ExtensionAPI) {
 			+ (ui ? "" : " No one can be asked in this session: agree the ticket yourself from the request (the request word for word, plus your decisions), and decide what you would ask about.");
 	};
 	const promptOf = (name: string) => (manifest.roles[name]?.prompt ?? "") + (name === "plan" && canOrchestrate() ? PLAN_FOR_ORCHESTRATION + sized() : "") + (name === "orchestration" ? orchestrating() : "");
-	// restored: the session's own mode, taken up again (not the launch's)
-	function reload(ctx: ExtensionContext | undefined, restored = false) {
+	// restored: the session's own mode, taken up again (not the launch's);
+	// saved: the mode its file holds, taken up when this launch has it
+	function reload(ctx: ExtensionContext | undefined, restored = false, saved?: SavedMode) {
 		try { manifest = loadManifest(cwd, typeof (ctx as any)?.isProjectTrusted === "function" ? ctx!.isProjectTrusted() : !!(ctx as any)?.isProjectTrusted, (m) => warn(ctx, m)); }
 		catch (e) { // a broken manifest fails closed: built-in roles only, and the strictest mode that still works
 			warn(ctx, `mandate: ${(e as Error).message} — using built-in roles`); manifest = BUILTIN;
+		}
+		if (saved && !restored) {
+			if (ACTIVE ? !!manifest.roles[saved.mode] : known(saved.mode)) {
+				({ on, before, planFrom } = saved); roleName = saved.mode; restored = true;
+				log("resumed", { mode: saved.mode });
+				if (ctx?.hasUI) ctx.ui.notify(`mode: ${saved.mode} (this session's mode)`, "info");
+			} else warn(ctx, `mandate: this session was in ${saved.mode} mode, which this launch does not have; it starts in ${ACTIVE ? process.env.LETS_CODE_ROLE || process.env.LETS_CODE_MODE || manifest.default || "auto" : "yolo"}`);
 		}
 		if (!ACTIVE) { if (on) apply(ctx, roleName); return; }
 		apply(ctx, restored ? roleName : process.env.LETS_CODE_ROLE || process.env.LETS_CODE_MODE || manifest.default || "auto");
@@ -8009,7 +8064,14 @@ export default function (pi: ExtensionAPI) {
 		const k = (key ? kept.byFile.get(key) : undefined) ?? (e?.reason === "fork" ? kept.byFile.get(String(e?.previousSessionFile ?? "")) : undefined);
 		allowedForSession = new Set(k?.allowed);   // a fork's grants are its own from here
 		if (k) ({ on, roleName, before, planFrom } = k);
-		reload(ctx, !!k);
+		// not kept in this process: the mode the session's file holds (a session
+		// resumed after a restart), unless this launch's command line named a mode
+		writes = !copy && subagentDepth === 0;
+		let saved: SavedMode | undefined;
+		try { saved = writes ? savedMode(ctx.sessionManager?.getBranch?.() ?? []) : undefined; } catch { /* none */ }
+		written = saved ? JSON.stringify({ on: saved.on, mode: saved.mode, before: saved.before, planFrom: saved.planFrom }) : "";
+		const pinned = e?.reason === "startup" && process.env.LETS_CODE_PIN_MODE === "1";
+		reload(ctx, !!k, !k && !pinned && saved?.on ? saved : undefined);
 	});
 	// no project_trust handler: pi (1.0) fires it while it is still deciding, as a vote that must
 	// return {trusted}, not as news of a decision; session_start above reloads with the decided trust
@@ -26799,6 +26861,7 @@ VISION_OVERRIDE=""
 THINKING_OVERRIDE=""
 INSECURE=false
 NO_MANDATE=false   # --no-mandate: no orchestration either
+MODE_FLAG=false    # a mode named on this command line (--mandate <mode>, --orchestration)
 PASSTHROUGH=()
 while [ $# -gt 0 ]; do
     case $1 in
@@ -26838,8 +26901,8 @@ while [ $# -gt 0 ]; do
                     METRICS_LOG="$2"; shift 2 ;;
         --metrics-log=*) METRICS_LOG="${1#--metrics-log=}"; shift ;;
         --mandate)  MANDATE=true
-                    case "${2:-}" in ""|-*) shift ;; *) MODE="$2"; shift 2 ;; esac ;;
-        --orchestration|--orchestrator) MANDATE=true; MODE=orchestration; shift ;;
+                    case "${2:-}" in ""|-*) shift ;; *) MODE="$2"; MODE_FLAG=true; shift 2 ;; esac ;;
+        --orchestration|--orchestrator) MANDATE=true; MODE=orchestration; MODE_FLAG=true; shift ;;
         --no-mandate) MANDATE=false; NO_MANDATE=true; shift ;;
         --subagents) SUBAGENTS=true; shift ;;
         --no-subagents) SUBAGENTS=false; shift ;;
@@ -27355,6 +27418,24 @@ esac
 
 # optional features: mandate (modes/roles), subagents, sandbox, REA, metrics
 unset LETS_CODE_MANDATE_ON LETS_CODE_ORCHESTRATOR_ON LETS_CODE_PLAN_ON LETS_CODE_MODES_OFF LETS_CODE_SUBAGENTS_ON LETS_CODE_SANDBOX_ON LETS_CODE_SUBAGENT_DEPTH LETS_CODE_ROLE LETS_CODE_REA_PROVIDER LETS_CODE_REA_MODEL LETS_CODE_REA_AGENT LETS_CODE_METRICS_ON
+# A session resumed at launch (-c, -r, --session, --session-id) comes back
+# in its own mode, model and thinking level (the mandate and index
+# extensions read them from the session file). A flag on this command line
+# wins over the session's; the config, presets and LETS_CODE_* settings are
+# defaults and do not. LETS_CODE_PIN_*: what this command line named.
+unset LETS_CODE_PIN_MODEL LETS_CODE_PIN_THINKING LETS_CODE_PIN_MODE
+[ -z "${MODEL_OVERRIDE}" ] || export LETS_CODE_PIN_MODEL=1
+[ -z "${THINKING_OVERRIDE}" ] || export LETS_CODE_PIN_THINKING="${THINKING}"
+lc_i=0
+for lc_a in "${PASSTHROUGH[@]+"${PASSTHROUGH[@]}"}"; do   # pi's own --thinking <level>
+    lc_i=$((lc_i + 1))
+    case "${lc_a}" in
+        --thinking=?*) export LETS_CODE_PIN_THINKING="${lc_a#--thinking=}" ;;
+        --thinking) [ -z "${PASSTHROUGH[${lc_i}]:-}" ] || export LETS_CODE_PIN_THINKING="${PASSTHROUGH[${lc_i}]}" ;;
+    esac
+done
+unset lc_i lc_a
+[ "${MODE_FLAG}" != true ] || export LETS_CODE_PIN_MODE=1
 FEAT_DESC=""
 # footer: minimal by default; METRICS=true starts with the full one. The
 # size last picked with /metrics is where the next launch starts, ahead of

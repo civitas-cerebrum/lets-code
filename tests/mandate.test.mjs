@@ -458,7 +458,8 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	t("Execute: tools restored", h.tools().includes("edit"), true);
 	t("Execute: announced as off", modes(h).at(-1)?.off, true);
 	t("Execute: the execute message as a followUp", h.emitted.at(-1), ["user", EXEC, { deliverAs: "followUp" }]);
-	t("Execute: the plan persisted", [h.appended.length, h.appended[0]?.[0], h.appended[0]?.[1]?.plan, typeof h.appended[0]?.[1]?.at], [1, "lets-code-plan", "Plan:\n1. Add x\n2. Test x\n3. Docs", "string"]);
+	const plans = h.appended.filter(([type]) => type === "lets-code-plan");
+	t("Execute: the plan persisted", [plans.length, plans[0]?.[1]?.plan, typeof plans[0]?.[1]?.at], [1, "Plan:\n1. Add x\n2. Test x\n3. Docs", "string"]);
 	await end(h, d, `${PLAN}\n4. More`);
 	t("out of plan: no dialog", h.selects.length, 2);
 	// refine: the edited plan goes back as the next message, plan mode stays
@@ -519,7 +520,7 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	t("plan ready, experts on: orchestration is the first choice", h.options.at(-1), ["Execute with orchestration", "Execute here", "Refine the plan", "Stay in plan mode"]);
 	t("Execute with orchestration: in orchestration", [modes(h).at(-1)?.role, blocked(await h.call(d, "write", { path: join(d, "src/b.txt") }))], ["orchestration", true]);
 	t("Execute with orchestration: the orchestrate message", [/^Carry out the plan you wrote above by orchestration/.test(h.emitted.at(-1)?.[1] ?? ""), /have each delivery reviewed/.test(h.emitted.at(-1)?.[1] ?? "")], [true, true]);
-	t("Execute with orchestration: the plan persisted, marked", [h.appended.at(-1)?.[0], h.appended.at(-1)?.[1]?.orchestrated], ["lets-code-plan", true]);
+	t("Execute with orchestration: the plan persisted, marked", h.appended.filter(([type]) => type === "lets-code-plan").at(-1)?.[1]?.orchestrated, true);
 	// negative: leaving orchestration does not go back to plan, but to where plan came from
 	await h.commands.orchestration.handler("", h.ctx(d));
 	t("after a carried-out plan: /orchestration leaves to unrestricted, not plan", [modes(h).at(-1)?.off, await h.call(d, "write", { path: join(d, "src/b.txt") })], [true, undefined]);
@@ -977,6 +978,78 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	t("#132 ask: the grant holds after a switch (no answers left: a question would deny)", [await m3.call(d, "bash", { command: "sudo id" }), m3.selects.length], [undefined, 0]);
 	const m4 = await load({ LETS_CODE_MODE: "ask" }, { tools, again: true, file: G }); await m4.start(d, { reason: "resume" });
 	t("#132 ask: another session has no grant of this one's", blocked(await m4.call(d, "bash", { command: "sudo id" })), true);
+}
+// --- the mode in the session file: a session resumed after a restart (-c, -r,
+// --session) comes back in its own mode; a mode named on the command line
+// (LETS_CODE_PIN_MODE) wins; view copies, subagents and --no-mandate untouched
+{
+	const d = repo(), sess = join(work, "sessions"), F = join(sess, "resumed.jsonl");
+	const tools = ["read", "bash", "edit", "write", "grep", "find", "ls", "subagent", "mode"];
+	const modes = (h) => h.emitted.filter(([c]) => c === "lets-code:mode").map(([, x]) => x);
+	const records = (h) => h.appended.filter(([type]) => type === "lets-code-mode").map(([, x]) => x);
+	const fileOf = (...hs) => [{ type: "message" }, ...hs.flatMap((h) => h.appended.map(([customType, data]) => ({ type: "custom", customType, data })))];
+	const write = (h) => h.call(d, "write", { path: join(d, "src/b.txt") });
+	const { mod } = await load({});
+	t("resume: savedMode: the last record, the old name mapped", mod.savedMode([{ type: "custom", customType: "lets-code-mode", data: { on: true, mode: "plan" } }, { type: "message" }, { type: "custom", customType: "lets-code-mode", data: { on: true, mode: "orchestrator", before: "", planFrom: "" } }, { type: "custom", customType: "lets-code-plan", data: {} }]), { on: true, mode: "orchestration", before: "", planFrom: "" });
+	t("resume: savedMode: none", mod.savedMode([{ type: "message" }]), undefined);
+	delete process.env.LETS_CODE_MANDATE_ON; process.env.LETS_CODE_PLAN_ON = "1"; process.env.LETS_CODE_ORCHESTRATOR_ON = "1";
+	// a new session in the dormant default writes nothing; /orchestration writes the mode
+	const a = await load({}, { tools, file: F, branch: [] }); await a.start(d, { reason: "startup" });
+	t("resume: a new session left in the default: no record", records(a), []);
+	await a.commands.orchestration.handler("", a.ctx(d));
+	t("resume: /orchestration written to the session file", records(a), [{ on: true, mode: "orchestration", before: "", planFrom: "" }]);
+	// a new process (lets-code -c): orchestration again, writes refused, said once
+	const b = await load({}, { tools, file: F, branch: fileOf(a) }); await b.start(d, { reason: "startup" });
+	t("resume: after a restart, the session's orchestration (was yolo)", [modes(b).at(-1)?.role, blocked(await write(b)), b.tools().includes("write")], ["orchestration", true, false]);
+	t("resume: the user is told", b.notices.some((m) => /mode: orchestration \(this session's mode\)/.test(m)), true);
+	t("resume: nothing written again when unchanged", records(b), []);
+	// plan entered from orchestration: plan comes back, and leaving it goes back to orchestration
+	await b.commands.plan.handler("", b.ctx(d));
+	const c = await load({}, { tools, file: F, branch: fileOf(a, b) }); await c.start(d, { reason: "startup" });
+	t("resume: plan, entered from orchestration", [modes(c).at(-1)?.role, c.tools().includes("write")], ["plan", false]);
+	await c.commands.plan.handler("", c.ctx(d));
+	t("resume: leaving plan: back to orchestration", modes(c).at(-1)?.role, "orchestration");
+	// the mode left: the record says so, and a restart is unrestricted
+	await c.commands.orchestration.handler("", c.ctx(d));
+	t("resume: leaving orchestration written", records(c).at(-1)?.on, false);
+	const e = await load({}, { tools, file: F, branch: fileOf(a, b, c) }); await e.start(d, { reason: "startup" });
+	t("resume: a mode left before the restart stays left", [await write(e), modes(e).at(-1)?.role], [undefined, undefined]);
+	// /resume in a process that never had the session: its file's mode
+	const r = await load({}, { tools, file: F, branch: fileOf(a) }); await r.start(d, { reason: "resume" });
+	t("resume: /resume of a session from an earlier process: its mode", modes(r).at(-1)?.role, "orchestration");
+	// a mode this launch does not have (orchestration needs the experts): said, unrestricted
+	delete process.env.LETS_CODE_ORCHESTRATOR_ON;
+	const n = await load({}, { tools, file: F, branch: fileOf(a) }); await n.start(d, { reason: "startup" });
+	t("resume: a mode this launch lacks: unrestricted, with a note", [await write(n), n.notices.some((m) => /was in orchestration mode, which this launch does not have/.test(m))], [undefined, true]);
+	process.env.LETS_CODE_ORCHESTRATOR_ON = "1";
+	// view copies and subagents: no record read or written
+	const copy = join(agentDir, "lets-code-runs", "s9", "r9.view.jsonl");
+	const v = await load({}, { tools, file: copy, branch: fileOf(a) }); await v.start(d, { reason: "startup" });
+	t("resume: a view copy: not taken from its file", await write(v), undefined);
+	await v.commands.plan.handler("", v.ctx(d));
+	t("resume: a view copy: nothing written to it", records(v), []);
+	delete process.env.LETS_CODE_PLAN_ON; delete process.env.LETS_CODE_ORCHESTRATOR_ON;
+	// --no-mandate: no mode at all, whatever the file holds
+	const off = await load({ LETS_CODE_MODES_OFF: "1" }, { tools, file: F, branch: fileOf(a) }); await off.start(d, { reason: "startup" });
+	t("resume: --no-mandate: no mode, no rails, nothing written", [typeof off.handlers.tool_call, records(off), modes(off).length], ["undefined", [], 0]);
+	delete process.env.LETS_CODE_MODES_OFF;
+	// mandate on: the session's mode wins over the config's (LETS_CODE_MODE)...
+	process.env.LETS_CODE_MANDATE_ON = "1";
+	const m1 = await load({ LETS_CODE_MODE: "ask" }, { tools, file: F, branch: [] }); await m1.start(d, { reason: "startup" });
+	await m1.commands.mode.handler("plan", m1.ctx(d));
+	const m2 = await load({ LETS_CODE_MODE: "ask" }, { tools, file: F, branch: fileOf(m1) }); await m2.start(d, { reason: "startup" });
+	t("resume: mandate on: the session's plan over the config's ask", [modes(m2).at(-1)?.role, m2.tools().includes("write")], ["plan", false]);
+	// ...a mode named on the command line wins over the session's, and is written
+	const m3 = await load({ LETS_CODE_MODE: "auto", LETS_CODE_PIN_MODE: "1" }, { tools, file: F, branch: fileOf(m1) }); await m3.start(d, { reason: "startup" });
+	t("resume: --mandate auto on the command line wins", [modes(m3).at(-1)?.role, m3.tools().includes("write"), records(m3).at(-1)?.mode], ["auto", true, "auto"]);
+	// the pin is the launch's: a later /resume in that process takes the session's own
+	const m4 = await load({ LETS_CODE_MODE: "auto", LETS_CODE_PIN_MODE: "1" }, { tools, file: join(sess, "other2.jsonl"), branch: fileOf(m1) }); await m4.start(d, { reason: "resume" });
+	t("resume: the command line's mode is for the session opened at launch only", modes(m4).at(-1)?.role, "plan");
+	delete process.env.LETS_CODE_PIN_MODE;
+	// a subagent (depth 1, mandate on) neither reads nor writes the record
+	const sub = await load({ LETS_CODE_MODE: "auto", LETS_CODE_SUBAGENT_DEPTH: "1" }, { tools, file: F, branch: fileOf(m1) }); await sub.start(d, { reason: "startup" });
+	t("resume: a subagent: its launch's mode, nothing written", [modes(sub).at(-1)?.role, records(sub)], ["auto", []]);
+	delete process.env.LETS_CODE_SUBAGENT_DEPTH;
 }
 t("deny log written", readFileSync(process.env.LETS_CODE_MANDATE_LOG, "utf8").split("\n").filter((l) => l.includes('"deny"')).length > 5, true);
 

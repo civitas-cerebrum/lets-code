@@ -33,7 +33,7 @@ bash script; pi is the only harness today, `--harness` exists for others.
 |---|---|---|
 | endpoint | `--url` > `ENDPOINTS`, first reachable | `baseUrl`: `<base>/v1` for OpenAI dialects, bare for others |
 | model | `--model` > `MODEL` > `/v1/models` | `models[0].id`, the settings key |
-| context | `--context` > `CONTEXT` > `max_model_len` > 128000 | `contextWindow` |
+| context | `--context` > `CONTEXT` > `/v1/models` (vLLM `max_model_len`, gateway `context_length`, llama.cpp `meta.n_ctx`) > 128000; a pin above the served window is warned about | `contextWindow` |
 | output cap | `--output-cap` > `OUTPUT_CAP` > 32768 | `maxTokens`, `reserveTokens` |
 | api | `--api` > `API` > `openai-completions` | `api` |
 | thinking | `REASONING` pin > probe: one `chat/completions` with `enable_thinking: true`; reasoning tokens, a reasoning stream or think markers mean yes | `reasoning: true`, `compat.thinkingFormat: chat-template` with `enable_thinking` and `thinking_budget` template variables, `compat.supportsThinkingTokenBudget`; `modelThinkingLevels[lets-code/<model>]` = startup level |

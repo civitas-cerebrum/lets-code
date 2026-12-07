@@ -12,6 +12,17 @@ check "nothing pinned: the first entry" "$(printf '%s' "$V" | model_entry "")" "
 check "pinned but not listed: the first entry, flagged" "$(printf '%s' "$V" | model_entry other)" "inkling-2-mini|262144|0"
 O='{"data":[{"id":"vendor/model","context_length":131072}]}'
 check "gateway: context_length" "$(printf '%s' "$O" | model_entry vendor/model)" "vendor/model|131072|1"
+# llama.cpp reports the window it allocated as meta.n_ctx (#137), never the
+# training window meta.n_ctx_train
+L='{"data":[{"id":"local-qwen","owned_by":"llamacpp","meta":{"n_ctx":331264,"n_ctx_train":1048576,"n_vocab":248320}}]}'
+check "llama.cpp: meta.n_ctx" "$(printf '%s' "$L" | model_entry local-qwen)" "local-qwen|331264|1"
+check "llama.cpp, nothing pinned: meta.n_ctx" "$(printf '%s' "$L" | model_entry "")" "local-qwen|331264|1"
+T='{"data":[{"id":"m","meta":{"n_ctx_train":1048576}}]}'
+check "llama.cpp, only n_ctx_train: empty, not the training window" "$(printf '%s' "$T" | model_entry m)" "m||1"
+B='{"data":[{"id":"v","max_model_len":65536,"meta":{"n_ctx":4096}},{"id":"g","context_length":200000,"meta":{"n_ctx":4096}}]}'
+check "max_model_len ahead of meta.n_ctx" "$(printf '%s' "$B" | model_entry v)" "v|65536|1"
+check "context_length ahead of meta.n_ctx" "$(printf '%s' "$B" | model_entry g)" "g|200000|1"
+check "meta null: empty" "$(printf '%s' '{"data":[{"id":"n","meta":null}]}' | model_entry n)" "n||1"
 U='{"data":[{"id":"ad","parent":"gone"}]}'
 check "adapter whose parent is not listed: empty" "$(printf '%s' "$U" | model_entry ad)" "ad||1"
 # model_real: what a served name stands for

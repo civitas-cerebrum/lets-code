@@ -25496,22 +25496,14 @@ run_setup() {  # run_setup [full|granular]
         offer_fresh_shell
         exit 1
     fi
-    local info
-    info="$(printf '%s' "${MODELS_JSON}" | python3 -c '
-import json, sys
-d = (json.load(sys.stdin).get("data") or [{}])[0]
-print(d.get("id","?"), "| context:", d.get("max_model_len","?"))' 2>/dev/null || echo "?")"
+    local reg reg_id reg_len
+    reg="$(printf '%s' "${MODELS_JSON}" | model_entry "")" || reg=""
+    reg_id="${reg%%|*}"
+    reg_len="${reg#*|}"; reg_len="${reg_len%%|*}"
     log "reachable: ${found}"
-    log "resident model: ${info}"
+    log "resident model: ${reg_id:-?} | context: ${reg_len:-?}"
 
     # 9. register the resident model with pi (so it is selectable in the fresh shell)
-    local reg reg_id reg_len
-    reg="$(printf '%s' "${MODELS_JSON}" | python3 -c '
-import json, sys
-d = (json.load(sys.stdin).get("data") or [{}])[0]
-print("%s|%s" % (d.get("id", ""), d.get("max_model_len", "")))' 2>/dev/null || true)"
-    reg_id="${reg%%|*}"
-    reg_len="${reg##*|}"
     if [ -z "${reg_id}" ]; then
         log "could not parse a model id from /v1/models — skipping pi registration (launch re-registers anyway)."
     else
@@ -25571,8 +25563,11 @@ offer_fresh_shell() {
 
 # The /v1/models entry for a model: the pinned one when the server lists it
 # (a gateway like OpenRouter lists hundreds), else the first. Prints
-# <id>|<context>|<listed: 1|0>; context is vLLM's max_model_len or the
-# context_length gateways report, empty when neither is there. vLLM gives a
+# <id>|<context>|<listed: 1|0>; context is vLLM's max_model_len, the
+# context_length gateways report, or llama.cpp's meta.n_ctx, empty when none
+# is there. meta.n_ctx is the window llama-server allocated per slot (its
+# --ctx-size, divided by --parallel when the KV cache is not unified), never
+# meta.n_ctx_train, the training window, which may not fit. vLLM gives a
 # LoRA adapter's entry no max_model_len, only its base as "parent": the
 # adapter runs in the base's window, so the base's length is used.
 model_entry() {  # model_entry <pinned-model-or-empty>  (models JSON on stdin)
@@ -25583,7 +25578,7 @@ data = json.load(sys.stdin).get("data") or [{}]
 d = next((m for m in data if m.get("id") == want), None) if want else None
 listed = "0" if want and d is None else "1"
 d = d or data[0]
-ctx = lambda m: m.get("max_model_len") or m.get("context_length") or ""
+ctx = lambda m: m.get("max_model_len") or m.get("context_length") or (m.get("meta") or {}).get("n_ctx") or ""
 base = next((m for m in data if d.get("parent") and m.get("id") == d.get("parent")), {})
 print("%s|%s|%s" % (d.get("id", ""), ctx(d) or ctx(base), listed))' "$1" 2>/dev/null
 }
@@ -27078,6 +27073,12 @@ fi
 MODEL_REAL="$(printf '%s' "${MODELS_JSON}" | model_real "${MODEL}")" || MODEL_REAL=""
 
 CONTEXT="${CONTEXT_OVERRIDE:-${CONTEXT}}"
+# a pin wins, but one larger than the window the server lists for this model
+# (a stale pin after a restart with a smaller --ctx-size) fails long sessions
+if [ "${DISCOVERED##*|}" = 1 ] && [ -n "${CONTEXT}" ] && [ -n "${DISCOVERED_LEN}" ] \
+    && [ -z "${CONTEXT//[0-9]/}${DISCOVERED_LEN//[0-9]/}" ] && [ "${CONTEXT}" -gt "${DISCOVERED_LEN}" ]; then
+    log "warning: context ${CONTEXT} is pinned, but ${BASE_URL} serves ${MODEL} with a ${DISCOVERED_LEN}-token window — requests past it will fail (unpin CONTEXT to use the server's)."
+fi
 [ -n "${CONTEXT}" ] || CONTEXT="${DISCOVERED_LEN}"
 [ -n "${CONTEXT}" ] || CONTEXT="${DEFAULT_CONTEXT}"
 OUTPUT_CAP="${OUTPUT_CAP_OVERRIDE:-${OUTPUT_CAP}}"

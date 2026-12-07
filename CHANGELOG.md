@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- the context window is discovered from llama.cpp's `llama-server` too
+  (#137): its `/v1/models` gives the window as `meta.n_ctx` (the per-slot
+  window it allocated, never `meta.n_ctx_train`), so a launch tracks the
+  server's `--ctx-size` instead of falling back to 128000; `lets-code setup`
+  reads the window the same way; a `CONTEXT` pin larger than the window the
+  server lists for the model now gets a one-line warning (the pin still wins)
 - watching a subagent's session no longer pauses the main session (#133):
   the run is shown in place whether the main session works or rests, so a
   report that arrives meanwhile (a background run done, a run near its

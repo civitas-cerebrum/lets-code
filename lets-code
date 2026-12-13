@@ -9985,6 +9985,9 @@ function setupSessions(pi: ExtensionAPI) {
 		closeNav();   // any other key: back to the editor, which gets the key
 		return undefined;
 	};
+	// the live widget's height (#142): the screen less what pi keeps below it
+	// (editor, the session list, footer) and a little of the chat; a few lines at least
+	const liveRows = (tui: any) => { const h = Number(tui?.terminal?.rows ?? process.stdout.rows ?? 0); return h > 0 ? Math.max(6, h - 14) : 0; };
 	// the live widget of a child's session
 	const applyLive = () => {
 		if (!reg.ui) return;
@@ -9994,7 +9997,7 @@ function setupSessions(pi: ExtensionAPI) {
 			reg.ui.setWidget("subagent-live", (tui: any, th: any) => {
 				liveTui = tui; (reg as any).tui = tui; transcript = new view.Transcript(deps, th?.fg ? th : theme(), tui);
 				return {
-					render: (w: number) => { const x = viewed(); return x ? view.liveLines(x, vs.loaded ?? view.loadedOf([]), { width: w, now: Date.now(), transcript, theme: th?.fg ? th : theme(), deps, queued: (reg as any).children?.get(x.id)?.queued, added: vs.added, flags: { expanded: !!reg.ui?.getToolsExpanded?.(), thinking: !hideThinking() } }) : []; },
+					render: (w: number) => { const x = viewed(); return x ? view.liveLines(x, vs.loaded ?? view.loadedOf([]), { width: w, now: Date.now(), transcript, theme: th?.fg ? th : theme(), deps, queued: (reg as any).children?.get(x.id)?.queued, added: vs.added, rows: liveRows(tui), flags: { expanded: !!reg.ui?.getToolsExpanded?.(), thinking: !hideThinking() } }) : []; },
 					invalidate: () => transcript?.clear(),
 					dispose: () => { if (liveTui === tui) liveTui = undefined; },
 				};
@@ -11072,7 +11075,7 @@ export class Transcript {
 
 // The live widget of a run's session: the part on its way, then one line
 // while the run works (its clock and tokens: the session file has neither).
-export function liveLines(r: Run, loaded: Loaded, o: { width: number; now: number; transcript?: Transcript; theme?: Theme; deps?: Deps; flags?: Flags; queued?: { text: string; kind: string }[]; added?: { has(e: object): boolean } }): string[] {
+export function liveLines(r: Run, loaded: Loaded, o: { width: number; now: number; transcript?: Transcript; theme?: Theme; deps?: Deps; flags?: Flags; queued?: { text: string; kind: string }[]; added?: { has(e: object): boolean }; rows?: number }): string[] {
 	if (!r) return [];
 	const th = o.theme ?? ident, deps = o.deps ?? plainDeps(), W = Math.max(20, o.width);
 	const flags = o.flags ?? { expanded: false, thinking: false };   // thinking collapsed, as pi shows it
@@ -11082,9 +11085,20 @@ export function liveLines(r: Run, loaded: Loaded, o: { width: number; now: numbe
 	// pi puts a spacer above the widgets, as it puts one above each chat message:
 	// the first message's own spacer goes, so moving it to the chat moves nothing
 	while (out.length && out[0] === "") out.shift();
+	const tail: string[] = [];
 	// sent and not yet taken: one line each, as pi shows the main session's under the chat
-	for (const q of o.queued ?? []) out.push(cutTo(" " + th.fg("dim", `${q.kind === "followUp" ? "Follow-up" : "Steering"}: ${String(q.text).replace(/\s+/g, " ")}`), W, deps));
-	if (r.status === "running") out.push("", cutTo(`${th.fg("accent", "●")} ${th.fg("dim", `${r.agent} working · ${elapsed(runMs(r, o.now))} · ${io(r)} · live`)}`, W, deps));
+	for (const q of o.queued ?? []) tail.push(cutTo(" " + th.fg("dim", `${q.kind === "followUp" ? "Follow-up" : "Steering"}: ${String(q.text).replace(/\s+/g, " ")}`), W, deps));
+	if (r.status === "running") tail.push("", cutTo(`${th.fg("accent", "●")} ${th.fg("dim", `${r.agent} working · ${elapsed(runMs(r, o.now))} · ${io(r)} · live`)}`, W, deps));
+	// #142: the widget sits above the editor and does not scroll. Taller than the
+	// screen, the terminal kept showing its top (fullscreen) or redrew everything
+	// on each token. It keeps the newest lines; a completed message goes into the
+	// chat whole, where it scrolls
+	const rows = o.rows && o.rows > 0 ? Math.floor(o.rows) : 0;
+	if (rows && out.length + tail.length > rows) {
+		const keep = Math.max(1, rows - tail.length - 1), cut = out.length - keep;
+		if (cut > 0) out.splice(0, cut, " " + th.fg("dim", `… ${cut} earlier line${cut === 1 ? "" : "s"} (in the chat once complete)`));
+	}
+	out.push(...tail);
 	return out.map((l) => cutTo(l, W, deps));
 }
 TS

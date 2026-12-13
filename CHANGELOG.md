@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- auto-answer (#143): `AUTO_ANSWER=<seconds>` (config, `--auto-answer`,
+  `/auto-answer 2m|on|off` in a session) lets a session left alone go on.
+  A question the agent's work waits on counts down and then answers
+  itself: plan and mode offers go ahead, a finished plan is executed,
+  factory checkpoints approve, permission asks are denied. Off by default;
+  Esc is still Esc
+- subagent view (#142): the live part of a viewed run keeps to the
+  screen's height and shows the newest lines. A long message on its way
+  no longer froze at its top or redrew the whole screen on every token
+
 ## 0.1.2
 
 - a session resumed at launch (`lets-code -c`, `-r`, `--session`,

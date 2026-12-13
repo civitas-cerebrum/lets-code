@@ -129,6 +129,13 @@ t("status labels", runs.map(v.statusLabel), ["done", "running", "running", "fail
 	t("live: a finished run whose file has it all draws nothing", v.liveLines(done, full, { width: 120, now }), []);
 	const shown = new WeakSet(live.events.slice(0, 7));
 	t("live: what is already in the chat is not drawn again", v.liveLines(live, file0, { width: 120, now, added: shown }).map(strip).filter((l) => /Task: look|hmm|first the sleep|calc\.py/.test(l)).length, 0);
+	// #142: a long message on its way: the widget keeps to its rows, the newest lines and the working line
+	const poem = Array.from({ length: 40 }, (_, i) => `line ${i + 1}`).join("\n\n");
+	const tall = { ...live, events: [ev({ t: "user", text: "Task: look" }), ev({ t: "assistant", done: false, blocks: [{ type: "text", text: poem }] })] };
+	const capped = v.liveLines(tall, file0, { width: 70, now, rows: 12, queued: [{ text: "go left", kind: "steer" }] }).map(strip);
+	t("live: capped to its rows, newest lines kept, queued and working lines last", [capped.length <= 12, capped.some((l) => /… \d+ earlier lines/.test(l)), capped.some((l) => /line 40\b/.test(l)), capped.some((l) => /line 1\b/.test(l)), capped.at(-3), /● scout working/.test(capped.at(-1))], [true, true, true, false, " Steering: go left", true]);
+	t("live: no rows given, nothing is cut", v.liveLines(tall, file0, { width: 70, now }).map(strip).some((l) => /line 1\b/.test(l)), true);
+	t("live: what fits is not cut", v.liveLines(live, file4, { width: 70, now, rows: 40 }).map(strip), v.liveLines(live, file4, { width: 70, now }).map(strip));
 }
 
 // --- the transcript: pi's components when they load, else the plain lines

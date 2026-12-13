@@ -72,7 +72,7 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 {
 	delete process.env.LETS_CODE_MANDATE_ON; delete process.env.LETS_CODE_PLAN_ON; delete process.env.LETS_CODE_ORCHESTRATOR_ON;
 	const h = await load({ LETS_CODE_MODES_OFF: "1" });
-	t("modes off: the three commands answer", Object.keys(h.commands).sort(), ["mode", "orchestration", "plan"]);
+	t("modes off: the three commands answer, and /auto-answer", Object.keys(h.commands).sort(), ["auto-answer", "mode", "orchestration", "plan"]);
 	t("modes off: no mode tool, no shortcuts", [Object.keys(h.toolDefs).length, Object.keys(h.shortcuts).length], [0, 0]);
 	t("modes off: no tool_call rails", typeof h.handlers.tool_call, "undefined");
 	await h.commands.orchestration.handler("", h.ctx(repo())); await h.commands.plan.handler("", h.ctx(repo()));
@@ -408,7 +408,7 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	t("dormant: write allowed", await h.call(d, "write", { path: join(d, "src/b.txt") }), undefined);
 	t("dormant: any bash", await h.call(d, "bash", { command: "rm -rf build && npm install" }), undefined);
 	t("dormant: no mode prompt section", prompt().includes("lets_code_mandate"), false);
-	t("dormant: only /orchestration and /mode", Object.keys(h.commands), ["orchestration", "mode"]);
+	t("dormant: only /orchestration and /mode (and /auto-answer)", Object.keys(h.commands), ["auto-answer", "orchestration", "mode"]);
 	t("dormant: tools untouched", h.tools().includes("edit"), true);
 	t("dormant: a factory run engages it", globalThis.__letsCodeOrchestrate(h.ctx(d), "software factory run"), true);
 	t("engaged: write blocked", blocked(await h.call(d, "write", { path: join(d, "src/b.txt") })), true);
@@ -435,7 +435,7 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	const end = (h, d, text, stopReason = "stop") => h.handlers.agent_end({ type: "agent_end", messages: [{ role: "user", content: "go" }, { role: "assistant", content: [{ type: "text", text }], stopReason }] }, h.ctx(d));
 	const modes = (h) => h.emitted.filter(([c]) => c === "lets-code:mode").map(([, x]) => x);
 	const h = await load({}, { answers: ["Stay in plan mode", "Execute the plan"] }); const d = repo(); await h.start(d);
-	t("plan alone: /plan, /mode and ctrl+alt+p, no /orchestration", [Object.keys(h.commands), "ctrl+alt+p" in h.shortcuts], [["plan", "mode"], true]);
+	t("plan alone: /plan, /mode and ctrl+alt+p, no /orchestration", [Object.keys(h.commands), "ctrl+alt+p" in h.shortcuts], [["auto-answer", "plan", "mode"], true]);
 	t("plan alone: dormant, write allowed", await h.call(d, "write", { path: join(d, "src/b.txt") }), undefined);
 	t("plan alone: dormant, tools untouched", h.tools().includes("edit"), true);
 	await h.commands.plan.handler("", h.ctx(d));
@@ -482,7 +482,7 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	// with the orchestration too: each goes back to where it came from
 	process.env.LETS_CODE_ORCHESTRATOR_ON = "1";
 	const o = await load({}); await o.start(d);
-	t("plan and orchestration: both commands", Object.keys(o.commands).sort(), ["mode", "orchestration", "plan"]);
+	t("plan and orchestration: both commands", Object.keys(o.commands).sort(), ["auto-answer", "mode", "orchestration", "plan"]);
 	await o.commands.plan.handler("", o.ctx(d)); await o.commands.orchestration.handler("", o.ctx(d));
 	t("plan -> orchestration", modes(o).at(-1)?.role, "orchestration");
 	await o.commands.orchestration.handler("", o.ctx(d));
@@ -1136,6 +1136,36 @@ const sh = (p) => (process.platform === "win32" ? p.replace(/\\/g, "/") : p);
 	delete process.env.LETS_CODE_SUBAGENT_DEPTH;
 }
 t("deny log written", readFileSync(process.env.LETS_CODE_MANDATE_LOG, "utf8").split("\n").filter((l) => l.includes('"deny"')).length > 5, true);
+
+// --- #143 auto-answer: a question the agent's work waits on answers itself after the set time
+{
+	const h = await load({ LETS_CODE_MODE: "auto" });
+	const { askAuto, autoAnswerS, parseAutoAnswer } = h.mod;
+	t("auto-answer: parse", ["off", "0", "on", "90", "2m", "3", "x", "90s"].map(parseAutoAnswer), [0, 0, 120, 90, 120, null, null, 90]);
+	delete process.env.LETS_CODE_AUTO_ANSWER;
+	const calls = [];
+	// a fake pi dialog: answers with `a`, or runs out its timeout (undefined), or Esc at once (undefined)
+	const ui = (a) => ({ notify: (m) => calls.push(["notify", m]), select: async (title, opts, o) => { calls.push(["select", title, o?.timeout]); if (a === "timeout") { await new Promise((r) => setTimeout(r, o?.timeout ?? 0)); return undefined; } return a === "esc" ? undefined : a; } });
+	t("auto-answer off: a plain dialog, no timeout", [await askAuto(ui("B"), "Q", ["A", "B"], "A"), calls.at(-1)], ["B", ["select", "Q", undefined]]);
+	process.env.LETS_CODE_AUTO_ANSWER = "5";
+	t("auto-answer on: the seconds", autoAnswerS(), 5);
+	t("auto-answer on: the user's answer stands", [await askAuto(ui("B"), "Q", ["A", "B"], "A"), calls.at(-1)], ["B", ["select", "Q\n\nNo answer in 5s: A", 5000]]);
+	t("auto-answer on: Esc is still Esc", await askAuto(ui("esc"), "Q", ["A", "B"], "A"), undefined);
+	process.env.LETS_CODE_AUTO_ANSWER = "1";   // below the command's minimum: only the env is read here, so the test is quick
+	t("auto-answer on: no answer in time takes the set one, with a notice", [await askAuto(ui("timeout"), "Q", ["A", "B"], "A"), calls.at(-1)[0]], ["A", "notify"]);
+	t("auto-answer on: an answer not among the options: a plain dialog", [await askAuto(ui("B"), "Q", ["A", "B"], "C"), calls.at(-1)[2]], ["B", undefined]);
+	delete process.env.LETS_CODE_AUTO_ANSWER;
+	const say = [];
+	const c = { hasUI: true, ui: { notify: (m) => say.push(m) } };
+	await h.commands["auto-answer"].handler("2m", c);
+	t("/auto-answer 2m: set on the process, for subagents started after it", [process.env.LETS_CODE_AUTO_ANSWER, /on, after 120s/.test(say.at(-1))], ["120", true]);
+	await h.commands["auto-answer"].handler("soon", c);
+	t("/auto-answer: a bad value keeps the setting", [process.env.LETS_CODE_AUTO_ANSWER, /Usage/.test(say.at(-1))], ["120", true]);
+	await h.commands["auto-answer"].handler("off", c);
+	t("/auto-answer off", [autoAnswerS(), /auto-answer: off/.test(say.at(-1))], [0, true]);
+	delete process.env.LETS_CODE_AUTO_ANSWER;
+	t("/auto-answer: none in a subagent", "auto-answer" in (await load({ LETS_CODE_MODE: "auto", LETS_CODE_SUBAGENT_DEPTH: "1" })).commands, false);
+}
 
 rmSync(work, { recursive: true, force: true });
 console.log(`\n${n} checks, ${fail ? "FAILURES" : "all passed"}`);

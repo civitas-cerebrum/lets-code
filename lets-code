@@ -117,6 +117,10 @@
 #   lets-code --subagents | --no-subagents   the subagent tool on/off (default on)
 #   lets-code --subagent-timeout <s>   how long each subagent or expert task may
 #                                run (default 5400 = 90 min, 0 = no limit; /subagent-timeout in a session)
+#   lets-code --auto-answer <s>  answer the agent's questions (plan/mode offers,
+#                                checkpoints, permission asks) by themselves after
+#                                <s> seconds without an answer (0 = off, the default;
+#                                /auto-answer in a session)
 #   lets-code --experts | --no-experts   the expert tool on/off (default on, needs subagents);
 #                                each expert is enabled in a session (/experts)
 #   lets-code --claude-code | --no-claude-code   Claude Code adapter with your
@@ -243,6 +247,7 @@
 #                LETS_CODE_MANDATE (true|false), LETS_CODE_MODE, LETS_CODE_SUBAGENTS,
 #                LETS_CODE_SANDBOX (true|false), LETS_CODE_SUBAGENT_CONCURRENCY (2),
 #                LETS_CODE_SUBAGENT_TIMEOUT (s per subagent or expert task, default 5400, 0 = no limit)
+#                LETS_CODE_AUTO_ANSWER (s without an answer before a question answers itself, 0 = off)
 #                LETS_CODE_CLAUDE_CODE (auto|all|false)
 #                LETS_CODE_LARGE_TASKS (suggest|orchestrate|off: what a large request gets)
 #                LETS_CODE_EXPERTS (true|false), LETS_CODE_HANDBACK_CHECK (0: an expert's output is not checked to run before it hands back)
@@ -7967,7 +7972,49 @@ export function savedMode(branch: any[]): SavedMode | undefined {
 	return undefined;
 }
 
+export { autoAnswerS, askAuto };
+// #143 auto-answer: with LETS_CODE_AUTO_ANSWER set (seconds; config AUTO_ANSWER,
+// --auto-answer, /auto-answer), a question the agent's work waits on counts down
+// (pi shows the clock) and then takes the answer named for it, so a session left
+// alone goes on. Esc before that is still Esc. Off (0) by default
+const autoAnswerS = (): number => { const n = Number(process.env.LETS_CODE_AUTO_ANSWER ?? 0); return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), 86400) : 0; };
+async function askAuto(ui: any, title: string, options: string[], auto: string): Promise<string | undefined> {
+	const s = autoAnswerS();
+	if (!s || !options.includes(auto)) return ui.select(title, options);
+	const t0 = Date.now();
+	const v = await ui.select(`${title}\n\nNo answer in ${s}s: ${auto}`, options, { timeout: s * 1000 });
+	if (v !== undefined || Date.now() - t0 < s * 1000 - 500) return v;
+	try { ui.notify?.(`auto-answer: ${auto} (no answer in ${s}s)`, "info"); } catch { /* no UI left */ }
+	return auto;
+}
+// /auto-answer's argument: seconds, 2m, on (120 s), off; null: not one of those
+export function parseAutoAnswer(v: unknown): number | null {
+	const s = String(v ?? "").trim().toLowerCase();
+	if (["0", "off", "none", "no", "false"].includes(s)) return 0;
+	if (["on", "yes", "true"].includes(s)) return 120;
+	const m = /^(\d+)\s*(s|m)?$/.exec(s);
+	if (!m) return null;
+	const n = Number(m[1]) * (m[2] === "m" ? 60 : 1);
+	return n >= 5 && n <= 86400 ? n : null;
+}
+
 export default function (pi: ExtensionAPI) {
+	// /auto-answer: the main session's (a subagent never asks the user); set on the
+	// process, so subagents started after it inherit it
+	if (!(Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0)) pi.registerCommand("auto-answer", {
+		description: "Answer the agent's questions by themselves when no one answers: /auto-answer [<seconds>|2m|on|off]",
+		handler: async (args: string, ctx: any) => {
+			const say = (m: string, k = "info") => (ctx?.hasUI ? ctx.ui.notify(m, k) : console.log(m));
+			const a = String(args ?? "").trim();
+			if (a) {
+				const n = parseAutoAnswer(a);
+				if (n === null) return say("Usage: /auto-answer [<seconds>|2m|on|off] (5 s to 24 h; on = 2 min)", "warning");
+				process.env.LETS_CODE_AUTO_ANSWER = String(n);
+			}
+			const n = autoAnswerS();
+			say(n ? `auto-answer: on, after ${n}s without an answer. Plan and mode offers go ahead, checkpoints approve, permission asks deny. /auto-answer off turns it off.` : "auto-answer: off. /auto-answer 120 (or on) answers the agent's questions after 2 minutes without an answer.");
+		},
+	});
 	if (MODES_OFF && !(Number(process.env.LETS_CODE_SUBAGENT_DEPTH ?? "0") > 0)) {
 		for (const name of ["plan", "orchestration", "mode"]) pi.registerCommand(name, { description: "Off in this session (started with --no-mandate)", handler: async (_args, ctx) => { if (ctx.hasUI) ctx.ui.notify(MODES_OFF_TEXT, "warning"); else console.log(MODES_OFF_TEXT); } });
 		pi.on("before_agent_start", async (event: any) => { const sections = event?.systemPromptOptions?.sections; if (sections && typeof sections === "object") sections.lets_code_modes_off = MODES_OFF_SECTION; return undefined; });
@@ -8129,7 +8176,7 @@ export default function (pi: ExtensionAPI) {
 		// past the orchestrator): what needs approval is refused, for its report
 		if (subagentDepth > 0) { log("deny", { key, what, why: "subagent" }); return { block: true, reason: short(`mandate(${roleName}): ${what} needs the user's approval, and a subagent does not ask the user: do without it, or name it in your report.`) }; }
 		if (!ctx.hasUI) { log("deny", { key, what, why: "no-ui" }); return { block: true, reason: short(`mandate(${roleName}): ${what} needs approval and no one can be asked in this mode.`) }; }
-		const choice = await ctx.ui.select(`mandate (${roleName}): ${what}\n\nAllow?`, ["Allow once", "Allow for this session", "Deny"]);
+		const choice = await askAuto(ctx.ui, `mandate (${roleName}): ${what}\n\nAllow?`, ["Allow once", "Allow for this session", "Deny"], "Deny");
 		if (choice === "Allow for this session") allowedForSession.add(key);
 		if (choice === "Allow once" || choice === "Allow for this session") { log("allow", { key, what, choice }); return undefined; }
 		log("deny", { key, what, why: "user" });
@@ -8204,7 +8251,8 @@ export default function (pi: ExtensionAPI) {
 				if (!hasUI) process.stderr.write("lets-code: a large task: switched to orchestration (LARGE_TASKS=orchestrate); it builds in stages through the software factory\n");
 			} else if (requestLarge && sizeApplies() && largeTasks !== "off" && ctx?.hasUI && typeof ctx?.ui?.select === "function" && (PLAN || ACTIVE)) {
 				const plan = `Plan it first${canOrchestrate() ? ", then carry it out by orchestration" : ""}`, go = `Go ahead in ${current()} mode`;
-				const pick = await ctx.ui.select(SIZE_OFFER, [...(canOrchestrate() ? [ORCHESTRATE_STAGES] : []), plan, go]);
+				const offer = [...(canOrchestrate() ? [ORCHESTRATE_STAGES] : []), plan, go];
+				const pick = await askAuto(ctx.ui, SIZE_OFFER, offer, offer[0]);
 				modeAsked = true;   // the user decided: no hold-back on the first write
 				log("size-offer", { pick: pick === ORCHESTRATE_STAGES ? "orchestration" : pick === plan ? "plan" : "go" });
 				if (pick === ORCHESTRATE_STAGES) { orchestrate(ctx, "a large task, built in stages"); stagedHint = true; }
@@ -8303,7 +8351,8 @@ export default function (pi: ExtensionAPI) {
 			if (!plan || plan === askedPlan) return;
 			askedPlan = plan;
 			const byOrch = canOrchestrate();
-			const choice = await ctx.ui.select("Plan ready. What next?", [...(byOrch ? ["Execute with orchestration", "Execute here"] : ["Execute the plan"]), "Refine the plan", "Stay in plan mode"]);
+			const next = [...(byOrch ? ["Execute with orchestration", "Execute here"] : ["Execute the plan"]), "Refine the plan", "Stay in plan mode"];
+			const choice = await askAuto(ctx.ui, "Plan ready. What next?", next, next[0]);
 			if (choice === "Execute with orchestration") { orchestrate(ctx, "", true); ctx.ui.notify("mode: orchestration", "info"); runPlan(plan, true); return; }
 			if (choice === "Execute the plan" || choice === "Execute here") { leavePlan(ctx); ctx.ui.notify(on ? `mode: ${roleName}` : "plan mode off", "info"); runPlan(plan); return; }
 			if (choice !== "Refine the plan") return;
@@ -8380,7 +8429,7 @@ export default function (pi: ExtensionAPI) {
 			if (!auto) {
 				if (!ctx?.hasUI) return reply("No one can confirm a mode switch here: go on in this mode.", true);
 				const yes = `Switch to ${to}`;
-				const pick = await ctx.ui.select(`The agent asks to switch mode: ${cur} → ${to}${reason ? `\n${reason}` : ""}`, [yes, `Stay in ${cur}`]);
+				const pick = await askAuto(ctx.ui, `The agent asks to switch mode: ${cur} → ${to}${reason ? `\n${reason}` : ""}`, [yes, `Stay in ${cur}`], yes);
 				if (pick !== yes) { log("mode-ask", { to, answer: "no" }); return reply(`The user kept ${cur} mode: go on within it, and do not ask again.`); }
 				log("mode-ask", { to, answer: "yes" });
 			} else log("mode-ask", { to, answer: "auto" });
@@ -8402,7 +8451,7 @@ export default function (pi: ExtensionAPI) {
 		if (!on || roleName !== "plan" || next === "plan" || !ctx.hasUI) return "";
 		const plan = planOf(lastAssistantText(ctx, undefined, true));
 		if (!plan) return "";
-		const choice = await ctx.ui.select("A plan is on the table. Execute it now?", ["Execute the plan", "Switch mode only"]);
+		const choice = await askAuto(ctx.ui, "A plan is on the table. Execute it now?", ["Execute the plan", "Switch mode only"], "Execute the plan");
 		return choice === "Execute the plan" ? plan : "";
 	}
 	// "Plan:", "**Plan**:", "**Plan:**", "## Plan:", or a heading "## Plan" / "**Plan**" alone
@@ -11760,34 +11809,49 @@ export function shellExec(cmd: string, cwd: string, timeoutMs = 120000): Promise
 		child.on("close", (code) => finish({ code: code ?? 1, out, stdout }));
 	});
 }
-// the checkpoints as dialogs; no UI: null (the run pauses)
+// #143 auto-answer: with LETS_CODE_AUTO_ANSWER set (seconds; config AUTO_ANSWER,
+// --auto-answer, /auto-answer), a question the agent's work waits on counts down
+// (pi shows the clock) and then takes the answer named for it, so a session left
+// alone goes on. Esc before that is still Esc. Off (0) by default
+const autoAnswerS = (): number => { const n = Number(process.env.LETS_CODE_AUTO_ANSWER ?? 0); return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), 86400) : 0; };
+async function askAuto(ui: any, title: string, options: string[], auto: string): Promise<string | undefined> {
+	const s = autoAnswerS();
+	if (!s || !options.includes(auto)) return ui.select(title, options);
+	const t0 = Date.now();
+	const v = await ui.select(`${title}\n\nNo answer in ${s}s: ${auto}`, options, { timeout: s * 1000 });
+	if (v !== undefined || Date.now() - t0 < s * 1000 - 500) return v;
+	try { ui.notify?.(`auto-answer: ${auto} (no answer in ${s}s)`, "info"); } catch { /* no UI left */ }
+	return auto;
+}
+// the checkpoints as dialogs; no UI: null (the run pauses). Auto-answer
+// approves (the run's own branch and worktree), and stops a stuck run
 export function dialogs(ui: any | undefined): Deps["checkpoint"] {
 	return async (kind, L) => {
 		if (!ui) return null;
 		if (kind === "criteria") {
 			for (;;) {
-				const c = await ui.select(`Factory ${L.id}: acceptance criteria\n\n${L.criteria.length ? numbered(L.criteria) : "(none found in the ticket)"}`, ["Confirm", "Edit", "Stop"]);
+				const c = await askAuto(ui, `Factory ${L.id}: acceptance criteria\n\n${L.criteria.length ? numbered(L.criteria) : "(none found in the ticket)"}`, ["Confirm", "Edit", "Stop"], L.criteria.length ? "Confirm" : "Stop");
 				if (c === "Confirm" && L.criteria.length) return { action: "approve" };
 				if (c === "Edit" || (c === "Confirm" && !L.criteria.length)) { const t = await ui.editor("Acceptance criteria, one per line", L.criteria.join("\n")); if (t === undefined) continue; return { action: "edit", text: t }; }
 				return { action: "stop" };
 			}
 		}
 		if (kind === "plan") {
-			const c = await ui.select(`Factory ${L.id}: the developer's plan\n\n${L.plan}`, ["Approve", "Edit", "Stop"]);
+			const c = await askAuto(ui, `Factory ${L.id}: the developer's plan\n\n${L.plan}`, ["Approve", "Edit", "Stop"], "Approve");
 			if (c === "Approve") return { action: "approve" };
 			if (c === "Edit") { const t = await ui.editor("The plan to follow", L.plan); return t === undefined ? { action: "approve" } : { action: "edit", text: t }; }
 			return { action: "stop" };
 		}
 		if (kind === "result") {
-			const c = await ui.select(`Factory ${L.id}: the result\n\n${summary(L)}\n\nDiff: ${diffPath(L)}`, ["Commit on the run branch", "Keep uncommitted", "Stop"]);
+			const c = await askAuto(ui, `Factory ${L.id}: the result\n\n${summary(L)}\n\nDiff: ${diffPath(L)}`, ["Commit on the run branch", "Keep uncommitted", "Stop"], "Commit on the run branch");
 			return { action: c === "Commit on the run branch" ? "commit" : c === "Keep uncommitted" ? "keep" : "stop" };
 		}
 		if (kind === "stuck") {
 			const opts = [...(L.rounds < MAX_FIX_ROUNDS ? ["One more fix round"] : []), "Go to the final approval as it is", "Stop"];
-			const c = await ui.select(`Factory ${L.id}: ${L.note}\n\n${formatFindings(L.pending?.findings ?? [])}`, opts);
+			const c = await askAuto(ui, `Factory ${L.id}: ${L.note}\n\n${formatFindings(L.pending?.findings ?? [])}`, opts, "Go to the final approval as it is");
 			return { action: c === "One more fix round" ? "more" : c === "Go to the final approval as it is" ? "final" : "stop" };
 		}
-		const c = await ui.select(`Factory ${L.id}: ${L.note}`, ["Retry the stage", ...(built(L) ? ["Go to the final approval as it is"] : []), "Stop"]);
+		const c = await askAuto(ui, `Factory ${L.id}: ${L.note}`, ["Retry the stage", ...(built(L) ? ["Go to the final approval as it is"] : []), "Stop"], "Stop");
 		return { action: c === "Retry the stage" ? "retry" : c === "Go to the final approval as it is" ? "final" : "stop" };
 	};
 }
@@ -12151,7 +12215,7 @@ export async function runExpert(brief: Record<string, unknown>, ctx: any, signal
 			if (!howToRun.trim()) return { text: `Nothing ran: ${NO_SUITE}`, isError: true };
 			// the user approves the stage plan where someone can be asked
 			if (!ctx?.hasUI || typeof ctx?.ui?.select !== "function") break;
-			const c = await ctx.ui.select(`Stage plan: ${p.stages.length} stages, each its own software-factory run, one after another\n\n${p.stages.map((x, i) => `${i + 1}. ${x.title}`).join("\n")}\n\nContract:\n${short(p.contract, 600)}`, ["Approve and start stage 1", "Edit", "Stop"]);
+			const c = await askAuto(ctx.ui, `Stage plan: ${p.stages.length} stages, each its own software-factory run, one after another\n\n${p.stages.map((x, i) => `${i + 1}. ${x.title}`).join("\n")}\n\nContract:\n${short(p.contract, 600)}`, ["Approve and start stage 1", "Edit", "Stop"], "Approve and start stage 1");
 			if (c === "Approve and start stage 1") break;
 			if (c === "Edit") { const t = await ctx.ui.editor?.("The stage plan", plan); if (typeof t === "string" && t.trim()) plan = t; continue; }
 			return { text: "Nothing ran: the user did not approve the stage plan. Ask the user what to change.", isError: true };
@@ -12164,7 +12228,7 @@ export async function runExpert(brief: Record<string, unknown>, ctx: any, signal
 	try {
 		const deps = { ...(await sessionDeps(ctx, signal, progress, callId)), checkpoint: orchestrated(decision) };
 		// an unreviewed stage: with a UI the user says whether the next one starts on it
-		const ask = ctx?.hasUI && typeof ctx?.ui?.select === "function" ? async (q: string) => { const c = await ctx.ui.select(q, ["Start the next stage on it", "Stop the stage plan here"]); return c === "Start the next stage on it" ? true : c === "Stop the stage plan here" ? false : null; } : undefined;
+		const ask = ctx?.hasUI && typeof ctx?.ui?.select === "function" ? async (q: string) => { const c = await askAuto(ctx.ui, q, ["Start the next stage on it", "Stop the stage plan here"], "Stop the stage plan here"); return c === "Start the next stage on it" ? true : c === "Stop the stage plan here" ? false : null; } : undefined;
 		const sizes = { window: ctx?.model?.contextWindow, outCap: ctx?.model?.maxTokens, ask };
 		if (planOn) { const L = await continueStages(planOn.S, deps, { ...sizes, go: planOn.go }); return { text: stagesReport(planOn.S, L) + now, isError: false }; }
 		const repoOf = () => resolve(cwd, lcwNative(v("repo").split("\n")[0].replace(/\s+\([^()]*\)\s*$/, "").trim()) || ".");
@@ -12235,7 +12299,7 @@ export default function (pi: ExtensionAPI) {
 				// into a stage shows it in place instead of tearing this session down
 				const vs = await busyView(); const was = vs?.mainBusy;
 				if (vs) vs.mainBusy = true;
-				const ask = ctx.hasUI ? async (q: string) => { const c = await ctx.ui.select(q, ["Start the next stage on it", "Stop the stage plan here"]); return c === "Start the next stage on it" ? true : c === "Stop the stage plan here" ? false : null; } : undefined;
+				const ask = ctx.hasUI ? async (q: string) => { const c = await askAuto(ctx.ui, q, ["Start the next stage on it", "Stop the stage plan here"], "Stop the stage plan here"); return c === "Start the next stage on it" ? true : c === "Stop the stage plan here" ? false : null; } : undefined;
 				let L: Ledger | null;
 				try {
 					if (plan) {
@@ -15492,6 +15556,20 @@ const WORKER = "You are one step of a scripted workflow. Do exactly the task bel
 const BUILTIN = new Set(["settings", "model", "tree", "thinking", "scoped-models", "export", "import", "share", "bug", "copy", "name", "session", "changelog", "hotkeys", "fork", "clone", "trust", "login", "logout", "new", "compact", "resume", "reload", "quit", "mode", "plan", "workflow", "skill", "extensions"]);
 const PERMISSION_MODE: Record<string, string> = { plan: "plan", readonly: "plan", orchestration: "plan", ask: "default", auto: "auto", yolo: "bypassPermissions" };
 
+// #143 auto-answer: with LETS_CODE_AUTO_ANSWER set (seconds; config AUTO_ANSWER,
+// --auto-answer, /auto-answer), a question the agent's work waits on counts down
+// (pi shows the clock) and then takes the answer named for it, so a session left
+// alone goes on. Esc before that is still Esc. Off (0) by default
+const autoAnswerS = (): number => { const n = Number(process.env.LETS_CODE_AUTO_ANSWER ?? 0); return Number.isFinite(n) && n > 0 ? Math.min(Math.floor(n), 86400) : 0; };
+async function askAuto(ui: any, title: string, options: string[], auto: string): Promise<string | undefined> {
+	const s = autoAnswerS();
+	if (!s || !options.includes(auto)) return ui.select(title, options);
+	const t0 = Date.now();
+	const v = await ui.select(`${title}\n\nNo answer in ${s}s: ${auto}`, options, { timeout: s * 1000 });
+	if (v !== undefined || Date.now() - t0 < s * 1000 - 500) return v;
+	try { ui.notify?.(`auto-answer: ${auto} (no answer in ${s}s)`, "info"); } catch { /* no UI left */ }
+	return auto;
+}
 export default function (pi: ExtensionAPI) {
 	if (!ACTIVE) return;
 	const HERE = (() => { try { return dirname(fileURLToPath(import.meta.url)); } catch { return ""; } })();
@@ -15820,7 +15898,7 @@ export default function (pi: ExtensionAPI) {
 				if (!ctx.hasUI) return { block: true, reason: short(`${p.rule ? `Claude Code rule ${p.rule}` : hookAsk} needs approval and no one can be asked here.`) };
 				// a subagent does not ask the user (its dialog would reach them past the orchestrator)
 				if (CHILD) return { block: true, reason: short(`${p.rule ? `Claude Code rule ${p.rule}` : hookAsk} needs the user's approval, and a subagent does not ask the user: do without it, or name it in your report.`) };
-				const choice = await ctx.ui.select(`claude code: ${p.rule ? `rule ${p.rule}` : hookAsk} asks before\n${name}: ${what}\n\nAllow?`, ["Allow once", "Allow for this session", "Deny"]);
+				const choice = await askAuto(ctx.ui, `claude code: ${p.rule ? `rule ${p.rule}` : hookAsk} asks before\n${name}: ${what}\n\nAllow?`, ["Allow once", "Allow for this session", "Deny"], "Deny");
 				if (choice === "Allow for this session") sessionAllowed.add(key);
 				else if (choice !== "Allow once") return { block: true, reason: short(`The user did not approve ${name}: ${what}`) };
 			}
@@ -25848,6 +25926,12 @@ run_setup() {  # run_setup [full|granular]
             echo "# /subagent-timeout changes it for one session."
             echo "SUBAGENT_TIMEOUT=\"5400\""
             echo ""
+            echo "# Auto-answer: after this many seconds without an answer, a question"
+            echo "# the agent's work waits on answers itself (plan and mode offers go"
+            echo "# ahead, checkpoints approve, permission asks deny). 0 = off;"
+            echo "# /auto-answer changes it for one session."
+            echo "AUTO_ANSWER=\"0\""
+            echo ""
             echo "# Core memory: a long-term memory per project (and a global one) the"
             echo "# agent searches on demand and adds decisions, facts, preferences and"
             echo "# wrapped-up results to (never the steps on the way); a factory run that"
@@ -27180,6 +27264,7 @@ MODE=""
 LARGE_TASKS=""        # a large request: suggest (default: offer orchestration in stages, or plan first), orchestrate (switch at once), off
 SUBAGENTS="true"      # on by default; SUBAGENTS=false (config or env) or --no-subagents turns it off
 SUBAGENT_TIMEOUT="5400"   # seconds each subagent or expert task may run, 0 = no limit (--subagent-timeout; /subagent-timeout in a session)
+AUTO_ANSWER="0"       # seconds without an answer before the agent's question answers itself, 0 = off (--auto-answer; /auto-answer in a session)
 CLAUDE_CODE="auto"    # auto (default, also "true"): only where the project's .claude has hooks or workflows; all: also ~/.claude; false or --no-claude-code: off
 SANDBOX="false"
 EXPERTS="true"        # on by default (with subagents); EXPERTS=false or --no-experts turns the expert tool off
@@ -27248,6 +27333,7 @@ esac
 if [ -n "${LARGE_TASKS}" ]; then export LETS_CODE_LARGE_TASKS="${LARGE_TASKS}"; fi
 SUBAGENTS="${LETS_CODE_SUBAGENTS:-${SUBAGENTS}}"
 SUBAGENT_TIMEOUT="${LETS_CODE_SUBAGENT_TIMEOUT:-${SUBAGENT_TIMEOUT}}"
+AUTO_ANSWER="${LETS_CODE_AUTO_ANSWER:-${AUTO_ANSWER}}"
 EXPERTS="${LETS_CODE_EXPERTS:-${EXPERTS}}"
 CORE_MEMORY="${LETS_CODE_CORE_MEMORY:-${CORE_MEMORY}}"
 CORE_MEMORY_HEADLINES="${LETS_CODE_CORE_MEMORY_HEADLINES:-${CORE_MEMORY_HEADLINES}}"
@@ -27317,6 +27403,9 @@ while [ $# -gt 0 ]; do
         --subagent-timeout) [ -n "${2:-}" ] || { log_error "--subagent-timeout requires seconds (0 = no limit)."; exit 1; }
                     SUBAGENT_TIMEOUT="$2"; shift 2 ;;
         --subagent-timeout=*) SUBAGENT_TIMEOUT="${1#--subagent-timeout=}"; shift ;;
+        --auto-answer) [ -n "${2:-}" ] || { log_error "--auto-answer requires seconds (0 = off)."; exit 1; }
+                    AUTO_ANSWER="$2"; shift 2 ;;
+        --auto-answer=*) AUTO_ANSWER="${1#--auto-answer=}"; shift ;;
         --experts) EXPERTS=true; shift ;;
         --no-experts) EXPERTS=false; shift ;;
         --core-memory) CORE_MEMORY=true; shift ;;
@@ -27911,6 +28000,14 @@ case "$(lc "${MANDATE}")" in
         else
             export LETS_CODE_MODES_OFF=1   # /plan, /orchestration and /mode say they are off
         fi ;;
+esac
+case "$(lc "${AUTO_ANSWER}")" in
+    ""|0|off|none|no|false) unset LETS_CODE_AUTO_ANSWER ;;
+    on|yes|true) export LETS_CODE_AUTO_ANSWER=120 ;;
+    *) case "${AUTO_ANSWER}" in *[!0-9]*) log_error "AUTO_ANSWER must be seconds (0 = off), got: ${AUTO_ANSWER}"; exit 1 ;; esac
+       { [ "${AUTO_ANSWER}" -ge 5 ] && [ "${AUTO_ANSWER}" -le 86400 ]; } || { log_error "AUTO_ANSWER is 5 to 86400 seconds (0 = off), got: ${AUTO_ANSWER}"; exit 1; }
+       export LETS_CODE_AUTO_ANSWER="${AUTO_ANSWER}"
+       FEAT_DESC="${FEAT_DESC:+${FEAT_DESC}  }auto-answer: ${AUTO_ANSWER}s" ;;
 esac
 case "$(lc "${SUBAGENTS}")" in
     true|yes|1|on)

@@ -50,6 +50,9 @@ jobs:
       - name: 🔎  Syntax check (bash 3.2 on macOS)
         run: bash -n lets-code && bash --version | head -1
 
+      - name: 🛡️  Dev hook tests (release guard)
+        run: npm run test:hooks
+
       # On Linux the suite runs in a memory-capped scope with a heartbeat: since
       # #98 the Ubuntu job died now and then with no log at all (the runner itself
       # gone, not a test that failed), so a runaway now dies in the scope, the

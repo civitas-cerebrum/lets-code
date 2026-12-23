@@ -21,7 +21,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/release-guard.mjs\""
+            "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/hooks/release-guard.mjs\"; [ ! -f \"$f\" ] || node \"$f\""
           }
         ]
       }

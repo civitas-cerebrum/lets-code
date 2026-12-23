@@ -52,6 +52,15 @@ REFUSED = [
     f"gh pr view 1 --json body --jq '.body + \"{SIG}\"' | gh pr create --title x --body-file -",
     f"grep -h '{SIG}' notes.txt | cat | git commit -F -",
     f"(grep -h '{SIG}' notes.txt) | git commit -F -",
+    f"(grep -h '{SIG}' notes.txt; true) | git commit -F -",
+    f"for f in a b; do grep -h '{SIG}' $f; done | git commit -F -",
+    f"for f in a b; do grep -h '{SIG}' $f; done > m.txt; git commit -F m.txt",
+    f"grep '{SIG}' notes.txt; git commit -m \"$_\"",
+    # Every gh pr call that writes text.
+    f"gh pr close 3 --comment '{SIG}'",
+    f"gh pr reopen 3 --comment '{SIG}'",
+    f"gh pr comment 3 --body '{SIG}'",
+    f"gh pr review 3 --approve --body '{SIG}'",
 ]
 
 ALLOWED = [
@@ -64,6 +73,11 @@ ALLOWED = [
     f"cat > notes.md <<'EOF'\ngit commit -m x\n{SIG}\nEOF",
     f"grep -rn '{SIG}' . 2>/dev/null | head -5; git commit -m 'fix: x'",
     f"echo 'no git commit with {SIG}'",
+    f"if grep -q '{SIG}' m.txt; then echo found; fi; git commit -F m.txt",
+    f"if ! grep -q '{SIG}' m.txt; then git commit -F m.txt; fi",
+    f"for n in 1 2; do gh pr view $n --json body | grep -c '{SIG}'; done",
+    f"for n in 1 2; do gh pr view $n --json body | grep -c '{SIG}'; done; git commit -m 'fix: x'",
+    "gh pr close 3 --comment 'superseded'",
     "git commit -m 'fix: pair work' -m 'Co-Authored-By: Jane Doe <jane@example.com>'",
     "gh pr list --search 'Claude-Session'",
     "git status",

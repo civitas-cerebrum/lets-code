@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 # PreToolUse hook (Bash), contributor-only (not in the npm package): refuses a
-# git commit or a gh pr create/edit/comment/review/merge whose text carries AI
-# attribution lines. Exit 2 blocks the call; the message on stderr is shown to
-# the model.
+# git commit or a gh pr create/edit/comment/review/merge/close/reopen whose text
+# carries AI attribution lines. Exit 2 blocks the call; the message on stderr is
+# shown to the model.
 #
 # A line that names a commit or PR and carries a signature is refused, unless
 # it is proven harmless: every program on it is one this hook knows, and either
 # none of them commits or writes a PR, or the signature is only what a search
 # (grep, git log --grep ...) looks for, with the search's output going neither
 # into a file nor into another program than a reader. Anything else, a shell,
-# an unknown wrapper, a keyword or a line that cannot be split, is refused.
+# an unknown wrapper, a group whose output goes on or a line that cannot be
+# split, is refused.
+#
+# Known limits: text sent through gh api, gh issue, git merge -m or git tag -m
+# is not checked, and a line of many thousand words is slow to judge.
 import json
 import re
 import shlex
@@ -22,9 +26,10 @@ ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 OPERATORS = ";&|()\n"
 SEARCHES = {"grep", "egrep", "fgrep", "rg"}
 READERS = SEARCHES | {"cat", "head", "tail", "wc", "ls", "jq"}
-KNOWN = READERS | {"echo", "printf", "cd", "true", "false", "test", "["}
+KNOWN = READERS | {"echo", "printf", "cd", "true", "false", "test", "[", "for", "fi", "done"}
+LEADS = {"if", "then", "elif", "else", "while", "until", "do", "!"}
 GIT_KNOWN = {"add", "branch", "checkout", "commit", "diff", "fetch", "grep", "log", "pull", "push", "reflog", "rev-parse", "shortlog", "show", "status", "switch", "tag"}
-PR_WRITES = {"create", "edit", "comment", "review", "merge"}
+PR_WRITES = {"create", "edit", "comment", "review", "merge", "close", "reopen"}
 # Options whose value the search prints, so it can reach what comes next.
 PRINTED = re.compile(r"^--(format|pretty|jq|template|replace|label|[a-z-]*separator)(=|$)")
 PRINTED_SHORT = {"gh": re.compile(r"^-[a-zA-Z]*[qt]"), "rg": re.compile(r"^-[a-zA-Z]*r")}
@@ -57,26 +62,29 @@ def segments(code):
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""
-    out, words = [], []
+    out, words, closed = [], [], False
     for tok in lex:
         if tok and set(tok) <= set(OPERATORS):
             if words:
                 out.append([words, False])
                 words = []
-            # `|`, also after a closing parenthesis; `||` is no pipe.
-            if out and re.search(r"(^|[^|])\|([^|]|$)", tok):
+            if out and re.search(r"(^|[^|])\|([^|]|$)", tok):  # `||` is no pipe
+                if closed or ")" in tok or out[-1][0][0] in ("fi", "done"):
+                    raise ValueError("the output of a group")
                 out[-1][1] = True
+            closed = ")" in tok
         else:
             words.append(tok)
+            closed = False
     if words:
         out.append([words, False])
     return out
 
 
 def program(words):
-    """The words after the assignments."""
+    """The words after the keywords and assignments."""
     i = 0
-    while i < len(words) and ASSIGN.match(words[i]):
+    while i < len(words) and (words[i] in LEADS or ASSIGN.match(words[i])):
         i += 1
     return words[i:]
 
@@ -145,6 +153,8 @@ def message_words(segs, saved):
 def refused(cmd):
     if not (NAMES_COMMIT_OR_PR.search(cmd) and SIGNATURE.search(cmd)):
         return False
+    if re.search(r"\$_\b|\$\{_\b", cmd):
+        return True  # the last word of the command before
     try:
         code, bodies = split_heredocs(cmd)
         segs = segments(code)

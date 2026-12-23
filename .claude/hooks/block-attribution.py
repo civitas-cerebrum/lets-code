@@ -4,26 +4,30 @@
 # attribution lines. Exit 2 blocks the call; the message on stderr is shown to
 # the model.
 #
-# It judges only commands that run. A line that merely mentions a commit or a
-# signature (a grep for one, git log --grep, an echo, a heredoc written to a
-# file) is not refused. On a line that does commit or open a PR, the whole
-# message surface is scanned: quoted arguments, variables set on the line and
-# heredoc bodies, except the arguments of search commands (grep, rg, git
-# log/show/grep, gh ... view/list/search). A line it cannot split is judged by
-# the old whole-text patterns.
+# A line that names a commit or PR and carries a signature is refused, unless
+# it is proven harmless: every program on it is one this hook knows, and either
+# none of them commits or writes a PR, or the signature is only what a search
+# (grep, git log --grep ...) looks for, with the search's output going neither
+# into a file nor into another program than a reader. Anything else, a shell,
+# an unknown wrapper, a keyword or a line that cannot be split, is refused.
 import json
 import re
 import shlex
 import sys
 
 SIGNATURE = re.compile(r"Co-Authored-By:\s*Claude|Claude-Session:|Generated with \[Claude Code\]|https://claude\.ai/code/", re.I)
-LEGACY_RUNS = re.compile(r"\bgit\b.*\bcommit\b|\bgh\b.*\bpr\b", re.S)
+NAMES_COMMIT_OR_PR = re.compile(r"\bgit\b.*\bcommit\b|\bgh\b.*\bpr\b", re.S)
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 OPERATORS = ";&|()\n"
-SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
-SEARCHES = {"grep", "egrep", "fgrep", "rg", "ag", "ack"}
-GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+SEARCHES = {"grep", "egrep", "fgrep", "rg"}
+READERS = SEARCHES | {"cat", "head", "tail", "wc", "ls", "jq"}
+KNOWN = READERS | {"echo", "printf", "cd", "true", "false", "test", "["}
+GIT_KNOWN = {"add", "branch", "checkout", "commit", "diff", "fetch", "grep", "log", "pull", "push", "reflog", "rev-parse", "shortlog", "show", "status", "switch", "tag"}
+PR_WRITES = {"create", "edit", "comment", "review", "merge"}
+# Options whose value the search prints, so it can reach what comes next.
+PRINTED = re.compile(r"^--(format|pretty|jq|template|replace|label|[a-z-]*separator)(=|$)")
+PRINTED_SHORT = {"gh": re.compile(r"^-[a-zA-Z]*[qt]"), "rg": re.compile(r"^-[a-zA-Z]*r")}
 
 
 def split_heredocs(cmd):
@@ -48,105 +52,117 @@ def split_heredocs(cmd):
 
 
 def segments(code):
-    """Simple commands as word lists, split on unquoted ; & | ( ) and newlines."""
+    """[words, piped on] per simple command, split on unquoted ; & | ( ) and newlines."""
     lex = shlex.shlex(code, posix=True, punctuation_chars=OPERATORS)
     lex.whitespace = " \t\r"
     lex.whitespace_split = True
     lex.commenters = ""
-    seg = []
+    out, words = [], []
     for tok in lex:
         if tok and set(tok) <= set(OPERATORS):
-            if seg:
-                yield seg
-            seg = []
+            if words:
+                out.append([words, False])
+                words = []
+            # `|`, also after a closing parenthesis; `||` is no pipe.
+            if out and re.search(r"(^|[^|])\|([^|]|$)", tok):
+                out[-1][1] = True
         else:
-            seg.append(tok)
-    if seg:
-        yield seg
+            words.append(tok)
+    if words:
+        out.append([words, False])
+    return out
 
 
 def program(words):
-    w = list(words)
-    while w and ASSIGN.match(w[0]):
-        w.pop(0)
-    while w and w[0] in ("command", "env", "sudo", "nohup", "time", "exec"):
-        w.pop(0)
-        while w and (w[0].startswith("-") or ASSIGN.match(w[0])):
-            w.pop(0)
-    if w:
-        w[0] = w[0].rsplit("/", 1)[-1]
-    return w
-
-
-def git_sub(args):
+    """The words after the assignments."""
     i = 0
-    while i < len(args) and args[i].startswith("-"):
-        i += 2 if args[i] in GIT_VALUE_OPTS else 1
-    return args[i] if i < len(args) else None
+    while i < len(words) and ASSIGN.match(words[i]):
+        i += 1
+    return words[i:]
 
 
-def runs_outbound(words):
-    w = program(words)
+def git_sub(w):
+    """The git subcommand; None behind any global option but -C and --no-pager."""
+    i = 1
+    while i < len(w) and w[i].startswith("-"):
+        if w[i] not in ("-C", "--no-pager"):
+            return None
+        i += 2 if w[i] == "-C" else 1
+    return w[i] if i < len(w) else None
+
+
+def is_known(w):
     if not w:
-        return False
-    if w[0] == "git":
-        return git_sub(w[1:]) == "commit"
-    if w[0] == "gh":
-        return len(w) > 2 and w[1] == "pr" and w[2] in ("create", "edit", "comment", "review", "merge")
-    return False
-
-
-def is_search(words):
-    w = program(words)
-    if not w:
-        return False
-    if w[0] in SEARCHES:
         return True
     if w[0] == "git":
-        return git_sub(w[1:]) in ("log", "show", "grep", "shortlog", "reflog")
+        return git_sub(w) in GIT_KNOWN
     if w[0] == "gh":
-        return (len(w) > 1 and w[1] == "search") or (len(w) > 2 and w[2] in ("view", "list", "search", "diff", "checks", "status"))
-    return False
+        return len(w) > 2 and not w[1].startswith("-") and not w[2].startswith("-")
+    return w[0] in KNOWN
 
 
-def nested(words):
-    """The command string a nested shell runs (sh -c '…', eval …), or None."""
-    w = program(words)
+def writes_outbound(w):
     if not w:
-        return None
-    if w[0] in SHELLS:
-        for j, a in enumerate(w[1:], 1):
-            if re.match(r"^-[A-Za-z]*c[A-Za-z]*$", a) and j + 1 < len(w):
-                return w[j + 1]
-        return None
-    if w[0] == "eval":
-        return " ".join(w[1:])
-    return None
+        return False
+    if w[0] == "git":
+        return git_sub(w) == "commit"
+    return w[0] == "gh" and w[1] == "pr" and w[2] in PR_WRITES
 
 
-def judge(cmd, depth=0):
-    """(whether the line runs a commit or PR command, the text such a command could carry)."""
-    code, bodies = split_heredocs(cmd)
-    runs, surface = False, list(bodies)
-    for words in segments(code):
-        inner = nested(words)
-        if inner is not None and depth < 3:
-            r, s = judge(inner, depth + 1)
-            runs = runs or r
-            surface.append(s)
-        if runs_outbound(words):
-            runs = True
-        if not is_search(words):
-            surface.extend(words)
-    return runs, "\n".join(surface)
+def is_search(w):
+    if not w:
+        return False
+    if w[0] == "git":
+        return git_sub(w) in ("log", "show", "grep", "shortlog", "reflog")
+    if w[0] == "gh":
+        return w[1] == "search" or w[2] in ("view", "list", "search", "diff", "checks", "status")
+    return w[0] in SEARCHES
+
+
+def saves(code):
+    """Whether anything on the line is written to a file (an unquoted > to other than /dev/null or a descriptor)."""
+    bare = re.sub(r"\\.|'[^']*'|\"(?:\\.|[^\"\\])*\"", "", code, flags=re.S)
+    return ">" in re.sub(r">>?\s*(&\d|/dev/null\b)", "", bare)
+
+
+def message_words(segs, saved):
+    """What a commit or PR on the line could carry: every word but what a search only looks for."""
+    out, shown = [], False
+    for words, piped in reversed(segs):
+        w = program(words)
+        reads = is_search(w) or (bool(w) and w[0] in READERS)
+        shown = reads and not saved and (not piped or shown)
+        short = PRINTED_SHORT.get(w[0]) if w else None
+
+        def prints(x):
+            return PRINTED.match(x) or (short and short.match(x))
+        for i, x in enumerate(words):
+            if not (shown and is_search(w)) or prints(x) or (i and prints(words[i - 1])):
+                out.append(x)
+    return out
 
 
 def refused(cmd):
+    if not (NAMES_COMMIT_OR_PR.search(cmd) and SIGNATURE.search(cmd)):
+        return False
     try:
-        runs, surface = judge(cmd)
+        code, bodies = split_heredocs(cmd)
+        segs = segments(code)
     except ValueError:
-        runs, surface = bool(LEGACY_RUNS.search(cmd)), cmd
-    return runs and bool(SIGNATURE.search(surface))
+        return True
+    outbound = False
+    for words, _ in segs:
+        w = program(words)
+        if not is_known(w):
+            return True
+        if writes_outbound(w):
+            outbound = True
+        elif any("$(" in x or "`" in x for x in words):
+            return True  # a substitution inside a quoted word runs too
+    if not outbound:
+        # An unquoted heredoc runs its substitutions.
+        return any("$(" in b or "`" in b for b in bodies)
+    return bool(SIGNATURE.search("\n".join(message_words(segs, saves(code)) + bodies)))
 
 
 def main():

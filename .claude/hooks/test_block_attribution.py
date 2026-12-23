@@ -29,7 +29,29 @@ REFUSED = [
     f"gh pr edit 3 --body 'Claude-Session: abc'",
     f"gh pr merge 3 --squash --body '{SIG}'",
     f"bash -c \"git commit -m 'x' -m '{SIG}'\"",
-    f"git commit -m 'x {SIG}",  # unbalanced quote: the old whole-text patterns
+    f"git commit -m 'x {SIG}",  # unbalanced quote
+    # Behind a keyword, a wrapper or a shell.
+    f"if true; then git commit -m '{SIG}'; fi",
+    f"for r in a b; do git -C $r commit -m '{SIG}'; done",
+    f"! git commit -m '{SIG}'",
+    f"timeout 60 git commit -m '{SIG}'",
+    f"git -c user.name=x commit -m '{SIG}'",
+    f"gh -R o/r pr create --title x --body '{SIG}'",
+    f"echo \"git commit -m '{SIG}'\" | sh",
+    f"echo \"$(git commit -m '{SIG}')\"",
+    f"X=$(git commit -m '{SIG}')",
+    f"bash <<'EOF'\ngit commit -m '{SIG}'\nEOF",
+    f"cat > r.sh <<'EOF'\ngit commit -m '{SIG}'\nEOF\nbash r.sh",
+    f"cat <<EOF\n$(git commit -m '{SIG}')\nEOF",
+    f"python3 -c \"run('git commit -m {SIG}')\"",  # a program text can run what it names
+    # Printed by a search into the message.
+    f"git log -1 --format='fix: x%n%n{SIG}' | git commit -F -",
+    f"git log -1 --format='fix: x%n%n{SIG}' > m.txt; git commit -F m.txt",
+    f"grep -h '{SIG}'>m.txt; git commit -F m.txt",
+    f"rg --passthru ZZZ -r '{SIG}' m.txt | git commit -F -",
+    f"gh pr view 1 --json body --jq '.body + \"{SIG}\"' | gh pr create --title x --body-file -",
+    f"grep -h '{SIG}' notes.txt | cat | git commit -F -",
+    f"(grep -h '{SIG}' notes.txt) | git commit -F -",
 ]
 
 ALLOWED = [
@@ -40,7 +62,8 @@ ALLOWED = [
     f'gh pr view 3 --json body | grep "{FOOTER}"',
     f'echo "{SIG}" > notes.txt',
     f"cat > notes.md <<'EOF'\ngit commit -m x\n{SIG}\nEOF",
-    f"python3 -c \"print('git commit {SIG}')\"",
+    f"grep -rn '{SIG}' . 2>/dev/null | head -5; git commit -m 'fix: x'",
+    f"echo 'no git commit with {SIG}'",
     "git commit -m 'fix: pair work' -m 'Co-Authored-By: Jane Doe <jane@example.com>'",
     "gh pr list --search 'Claude-Session'",
     "git status",

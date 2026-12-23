@@ -20,6 +20,7 @@
     "DESIGN.md"
   ],
   "scripts": {
+    "test:hooks": "node --test .claude/hooks/release-guard.test.mjs",
     "postinstall": "node scripts/postinstall.js",
     "test": "bash tests/run.sh"
   },

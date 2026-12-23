@@ -1,2 +1,5 @@
 node_modules/
 .achilles/
+/.claude/*
+!/.claude/settings.json
+!/.claude/hooks/

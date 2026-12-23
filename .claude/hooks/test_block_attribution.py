@@ -3,8 +3,10 @@
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.dont_write_bytecode = True
@@ -101,6 +103,24 @@ class BlockAttribution(unittest.TestCase):
         self.assertEqual(run(json.dumps({"tool_input": {"command": REFUSED[0]}})), 2)
         self.assertEqual(run(json.dumps({"tool_input": {"command": ALLOWED[0]}})), 0)
         self.assertEqual(run("not json"), 0)
+
+    @unittest.skipUnless(shutil.which("sh") and shutil.which("python3"), "needs sh and python3")
+    def test_registration(self):
+        """A refusal gets through the registered command; a missing file blocks nothing."""
+        with open(os.path.join(HERE, "..", "settings.json"), encoding="utf-8") as f:
+            entries = json.load(f)["hooks"]["PreToolUse"]
+        command = next(h["command"] for e in entries for h in e["hooks"] if "block-attribution.py" in h["command"])
+
+        def run(project, text):
+            r = subprocess.run(["sh", "-c", command], input=json.dumps({"tool_input": {"command": text}}), capture_output=True, text=True, env=dict(os.environ, CLAUDE_PROJECT_DIR=project))
+            return r.returncode, r.stdout + r.stderr
+        root = os.path.dirname(os.path.dirname(HERE))
+        code, message = run(root, REFUSED[0])
+        self.assertEqual(code, 2)
+        self.assertIn("does not accept AI attribution", message)
+        self.assertEqual(run(root, "git status"), (0, ""))
+        with tempfile.TemporaryDirectory() as elsewhere:
+            self.assertEqual(run(elsewhere, REFUSED[0]), (0, ""))
 
 
 if __name__ == "__main__":

@@ -209,6 +209,8 @@ Each update is recorded with what it changed: `lets-code about --new`, or `/abou
 
 `bash tests/run.sh` runs the suite CI runs on every pull request, on Linux, macOS and Windows. [DESIGN.md](DESIGN.md) has the reasoning behind each decision, and [docs/under-the-hood.md](docs/under-the-hood.md) says how a release is made.
 
+With Claude Code, a contributor-only hook (`.claude/hooks/release-guard.mjs`) asks before anything is released. It only loads when Claude Code is started in the repository's root folder, not in a subfolder.
+
 ## 📄 License
 
 [MIT](LICENSE)

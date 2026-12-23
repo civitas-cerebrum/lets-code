@@ -65,3 +65,8 @@ jobs:
           else
             tests/run.sh
           fi
+
+      - name: 🛡️  Attribution hook tests
+        run: |
+          PY=$(command -v python3 || command -v python)
+          "$PY" .claude/hooks/test_block_attribution.py

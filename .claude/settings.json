@@ -11,7 +11,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "python3 \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-attribution.py\"",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/.claude/hooks/block-attribution.py\"; [ ! -f \"$f\" ] || python3 \"$f\"",
             "timeout": 10
           }
         ]
